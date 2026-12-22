@@ -1,0 +1,3847 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+*************************************************
+	         AnyLogic Project File
+*************************************************
+-->
+<AnyLogicWorkspace WorkspaceVersion="1.9" AnyLogicVersion="8.9.10.202609231424" AlpVersion="8.9.10">
+<Model>
+	<Id>1796078479434</Id>
+	<Name><![CDATA[PaL_Proj_polished_VV1]]></Name>
+	<EngineVersion>6</EngineVersion>
+	<JavaPackageName><![CDATA[pal_proj]]></JavaPackageName>
+	<ModelTimeUnit><![CDATA[Day]]></ModelTimeUnit>
+	<Folders>
+	</Folders>
+	<ActiveObjectClasses>
+		<!--   =========   Active Object Class   ========  -->
+		<ActiveObjectClass>
+			<Id>1796078479438</Id>
+			<Name><![CDATA[Main]]></Name>
+			<AdditionalClassCode><![CDATA[int N_TOTAL = 50000;
+int PER_DAY = 20;
+int created = 0, done = 0;
+int nLongPrinted = 0;
+
+// by group: 0 mild, 1 moderate, 2 serious
+int[] nGroup = new int[3];
+int[][] exitCount = new int[3][6]; // 0 cured,1 horizon,2 emerg survived,3 died in emerg,4 self care,5 died after tx
+double[] sumTime = new double[3];
+double[] sumCost = new double[3];
+double[] sumQaly = new double[3];
+double[] sumVisits = new double[3];
+double[] sumSpecVisits = new double[3];
+double[] sumTests = new double[3];
+double[] sumEndo = new double[3];
+double[] cureTimeGP = new double[3];
+double[] cureTimeSpec = new double[3];
+int[] nCureGP = new int[3];
+int[] nCureSpec = new int[3];
+int[] nSpec = new int[3];
+int[] nFast = new int[3];
+int[][] refCount = new int[3][5];
+int[] nReferred = new int[3];
+int[] refCorrect = new int[3];
+int vMultiWrong = 0, vGpDropout = 0;
+
+// by disease
+int[] nIll = new int[14];
+int[] curedIll = new int[14];
+int[] specIll = new int[14];
+double[] cureTimeIll = new double[14];
+double[] qalyIll = new double[14];
+
+// debug
+double[] dbgVisits = new double[3], dbgTests = new double[3], dbgTx = new double[3];
+double[] dbgWrongCancer = new double[3];
+int[] nWrongCancer = new int[3];
+double[] beforeSpec = new double[3], atSpec = new double[3];
+int[] nSpecCured = new int[3];
+int[] nReachSpec = new int[3], nLostTrue = new int[3];
+double[] maxTime = new double[3]; // horizon check
+int[] nOver = new int[3];
+
+double pct(int a, int b){
+    return b>0 ? 100.0*a/b : 0;
+}
+
+double avg(double s, int n){
+    return n>0 ? s/n : 0;
+}
+
+// healthy person QALY over horizon, discounted
+double maxQaly(){
+    double r = Math.log(1+ModelData.DISCOUNT);
+    double h = ModelData.QALY_HORIZON/365.0;
+    return ModelData.U_NORM*(1-Math.exp(-r*h))/r;
+}
+
+void collect(Patient p){
+    int g = p.group;
+    double t = time()-p.startTime;
+    collectRep(p, t);
+
+    if (t>ModelData.HORIZON && nLongPrinted<30){ // who stays too long
+        nLongPrinted++;
+        traceln(String.format("LONG %-4s | days %6.0f | spec %b | iter %d | GP %d | spec %d | belief true %.4f | top %s | exit %d",
+            ModelData.NAMES[p.illness], t, p.atSpecialist, p.iterations, p.visits, p.specVisits,
+            p.belief[p.illness], ModelData.NAMES[p.maxIndex(p.belief)], p.exitType));
+    }
+    if (t > maxTime[g]) maxTime[g] = t;
+    if (t>ModelData.HORIZON+0.001) nOver[g]++;
+
+    nGroup[g]++;
+    exitCount[g][p.exitType]++;
+    sumTime[g] += t;
+    sumCost[g] += p.totalCost;
+    sumQaly[g] += p.qaly;
+    sumVisits[g] += p.visits;
+    sumSpecVisits[g] += p.specVisits;
+    sumTests[g] += p.nTests;
+    sumEndo[g] += p.nEndo;
+    if (p.exitType==0){
+        if (p.atSpecialist){
+            cureTimeSpec[g] += t;
+            nCureSpec[g]++;
+        } else {
+            cureTimeGP[g] += t;
+            nCureGP[g]++;
+        }
+    }
+    if (p.atSpecialist) nSpec[g]++;
+    if (p.fastTrack) nFast[g]++;
+
+    if (p.refReason>=1 && p.refReason<=3){ // sent by GP: suspicion, k or T
+        nReferred[g]++;
+        refCount[g][p.refReason]++;
+        if (ModelData.SPECIALIST_ONLY[p.illness]) refCorrect[g]++;
+    }
+
+    int i = p.illness;
+    nIll[i]++;
+    qalyIll[i] += p.qaly;
+    if (p.exitType == 0){
+        curedIll[i]++;
+        cureTimeIll[i] += t;
+    }
+    if (p.atSpecialist) specIll[i]++;
+
+	dbgVisits[g] += p.costVisits;
+    dbgTests[g] += p.costTests;
+    dbgTx[g] += p.costTx;
+    dbgWrongCancer[g] += p.wrongCancer;
+    if (p.wrongCancer>0) nWrongCancer[g]++;
+    if (p.specStart >= 0){
+        nReachSpec[g]++;
+        if (p.lostTrue) nLostTrue[g]++;
+        if (p.exitType==0){
+            beforeSpec[g] += p.specStart-p.startTime;
+            atSpec[g] += time()-p.specStart;
+            nSpecCured[g]++;
+        }
+    }
+    done++;
+    /* verification, off
+    if (p.exitType==0){
+        if (p.correctTx != 1) vBadCure++;
+        if (vMinCure[i]==0 || t<vMinCure[i]) vMinCure[i] = t;
+    }
+    */
+    if (done==N_TOTAL) endRun();
+}
+
+void printStats(){
+    double qMax = maxQaly();
+    String[] gName = {"mild", "moderate", "serious"};
+    int nn = 0;
+    double cAll = 0, qAll = 0;
+
+    for (int g=0; g<3; g++){
+        int n = nGroup[g];
+        if (n==0) continue;
+        expPrint(String.format("%-9s n=%5d | cured %5.1f%% | self care %5.1f%% | at horizon %4.1f%% | emerg. survived %4.1f%% | died in emerg. %4.1f%% | died after tx %4.1f%%",
+            gName[g], n, pct(exitCount[g][0], n), pct(exitCount[g][4], n), pct(exitCount[g][1], n), pct(exitCount[g][2], n), pct(exitCount[g][3], n), pct(exitCount[g][5], n)));
+        expPrint(String.format("          cured by GP %5.1f%% (in %4.0f days) | by specialist %5.1f%% (in %4.0f days) | was at specialist %5.1f%% | fast-track %4.1f%%",
+            pct(nCureGP[g], n), avg(cureTimeGP[g], nCureGP[g]), pct(nCureSpec[g], n), avg(cureTimeSpec[g], nCureSpec[g]), pct(nSpec[g], n), pct(nFast[g], n)));
+        expPrint(String.format("          GP visits %4.1f | specialist %4.1f | tests %4.1f | endo %4.2f",
+            sumVisits[g]/n, sumSpecVisits[g]/n, sumTests[g]/n, sumEndo[g]/n));
+        expPrint(String.format("          cost %8.0f SEK | QALY %.3f | QALY loss %.3f",
+            sumCost[g]/n, sumQaly[g]/n, qMax-sumQaly[g]/n));
+        expPrint(String.format("          DEBUG cost: visits %.0f | tests %.0f | treatment %.0f | other %.0f",
+        	dbgVisits[g]/n, dbgTests[g]/n, dbgTx[g]/n, (sumCost[g]-dbgVisits[g]-dbgTests[g]-dbgTx[g])/n));
+    	expPrint(String.format("          DEBUG wrong cancer tx: patients %.1f%% | courses per patient %.2f",
+        	pct(nWrongCancer[g], n), dbgWrongCancer[g]/n));
+    	expPrint(String.format("          DEBUG cured at spec: before spec %.0f days | at spec %.0f days | real disease failed before spec %.1f%%",
+        	avg(beforeSpec[g], nSpecCured[g]), avg(atSpec[g], nSpecCured[g]), pct(nLostTrue[g], nReachSpec[g])));
+        expPrint(String.format("          DEBUG time in model: max %.0f days | over horizon %.1f%%",
+            maxTime[g], pct(nOver[g], n)));
+
+        if (nReferred[g]>0){
+            expPrint(String.format("          referred by GP: suspicion %d, k %d, T %d | justified %.1f%%",
+                refCount[g][1], refCount[g][2], refCount[g][3], pct(refCorrect[g], nReferred[g])));
+        }
+        nn += n;
+        cAll += sumCost[g];
+        qAll += sumQaly[g];
+    }
+
+    expPrint(String.format("TOTAL     n=%5d | cost %8.0f SEK | QALY %.3f | QALY loss %.3f  (healthy for horizon %.3f)",
+        nn, cAll/nn, qAll/nn, qMax-qAll/nn, qMax));
+
+    expPrint("---- by disease ----");
+    for (int i=0; i<14; i++){
+        if (nIll[i]==0) continue;
+        expPrint(String.format("%-5s n=%5d | cured %5.1f%% | at specialist %5.1f%% | time to cure %5.0f days | QALY loss %.3f",
+            ModelData.NAMES[i], nIll[i], pct(curedIll[i], nIll[i]), pct(specIll[i], nIll[i]), avg(cureTimeIll[i], curedIll[i]), qMax-qalyIll[i]/nIll[i]));
+    }
+}
+
+// ===== verification (off now) =====
+// counters and rec*() stay, Patient calls them
+int vInit = 0;
+int[] vSex = new int[2];
+int[] vAge = new int[7];
+int[] vIll = new int[14];
+int[] vYellow = new int[14];
+int vGP = 0, vGP3 = 0;
+int vSp = 0, vSp30 = 0, vSp90 = 0;
+int vEn = 0, vEn90 = 0;
+int[][] vTN = new int[ModelData.N_TESTS][14];   // tests done, by true disease
+int[][] vTPos = new int[ModelData.N_TESTS][14];
+int[] vFN = new int[ModelData.N_TESTS];         // imaging, false finding draws
+int[] vFPos = new int[ModelData.N_TESTS];
+int[] vAN = new int[ModelData.N_TESTS];         // imaging, no visible disease
+int[] vAPos = new int[ModelData.N_TESTS];
+int vBadCure = 0;                               // cured but correct tx != 1
+double[] vMinCure = new double[14];
+java.util.HashSet<String> vRoutes = new java.util.HashSet<String>();
+int vRedInTx = 0;     // must be 0
+int vDischarge = 0;
+int[] vSpecHist = new int[5];
+int vEndoSvfN = 0, vEndoSvf10 = 0, vEndoPrioN = 0, vEndoPrio90 = 0;
+
+void recSpecVisits(int s){
+    vSpecHist[s==0 ? 0 : s<=3 ? 1 : s<=10 ? 2 : s<=20 ? 3 : 4]++;
+}
+void recEndoSvf(double w){
+    vEndoSvfN++;
+    if (w<=10) vEndoSvf10++;
+}
+void recEndoPrio(double w){
+    vEndoPrioN++;
+    if (w > 90) vEndoPrio90++;
+}
+
+void recInit(Patient p){
+    vInit++;
+    vSex[p.sex]++;
+    for (int a=0; a<7; a++)
+        if (p.age>=ModelData.AGE_LO[a] && p.age<=ModelData.AGE_HI[a]) vAge[a]++;
+    vIll[p.illness]++;
+    if (p.startStage==1) vYellow[p.illness]++;
+}
+
+void recGP(double t){
+    vGP++;
+    if (t<=3) vGP3++;
+}
+
+void recSpec(double t){
+    vSp++;
+    if (t<=30) vSp30++;
+    if (t>90) vSp90++;
+}
+
+void recEndo(double t){
+    vEn++;
+    if (t > 90) vEn90++;
+}
+
+void recTest(int t, int ill, boolean pos){
+    vTN[t][ill]++;
+    if (pos) vTPos[t][ill]++;
+}
+
+void recImg(int t, int d, int ill, boolean pos){
+    if (d==ill){
+        vTN[t][d]++;
+        if (pos) vTPos[t][d]++;
+    } else {
+        vFN[t]++;
+        if (pos) vFPos[t]++;
+    }
+}
+
+void recImgAny(int t, boolean any){
+    vAN[t]++;
+    if (any) vAPos[t]++;
+}
+
+// log of first patient of each route type
+void showRoute(Patient p){
+    /* off
+    String g = p.group==1 ? "moderate" : p.group==2 ? "serious" : "mild";
+    String key = g + " | " + ModelData.EXIT_NAME[p.exitType];
+    key += p.atSpecialist ? " | specialist" : " | GP only";
+    if (p.fastTrack) key += " | fast-track";
+    if (p.wasDropout) key += " | dropout";
+    if (p.discharged) key += " | discharged";
+    if (vRoutes.contains(key) || vRoutes.size()>=40) return;
+    vRoutes.add(key);
+    vPrint("===== ROUTE: " + key + " | patient " + ModelData.NAMES[p.illness] + " =====");
+    vPrint(p.logBuf.toString());
+    */
+}
+
+/*
+void printVerification(){
+    vPrint("========== VERIFICATION ==========");
+
+    vPrint("---- input distributions (model | data) ----");
+    vPrint(String.format("women        %5.1f%% | %5.1f%%", 100.0*vSex[1]/vInit, 100*ModelData.P_FEMALE));
+    double sa = ModelData.sum(ModelData.AGE_P);
+    double[] pc = new double[3];
+    for (int a=0; a<7; a++){
+        vPrint(String.format("age %2d-%2d    %5.1f%% | %5.1f%%", ModelData.AGE_LO[a], ModelData.AGE_HI[a], 100.0*vAge[a]/vInit, 100*ModelData.AGE_P[a]/sa));
+        int c = ModelData.AGE_LO[a]<50 ? 0 : ModelData.AGE_LO[a]<70 ? 1 : 2;
+        pc[c] += ModelData.AGE_P[a]/sa;
+    }
+    double[] ex = new double[14];
+    for (int s=0; s<2; s++){
+        double ps = s==0 ? 1-ModelData.P_FEMALE : ModelData.P_FEMALE;
+        for (int c=0; c<3; c++){
+            double[] pr = ModelData.prior(c, s);
+            double sp = ModelData.sum(pr);
+            for (int d=0; d<14; d++) ex[d] += ps*pc[c]*pr[d]/sp;
+        }
+    }
+    for (int d=0; d<14; d++){
+        double y = vIll[d]>0 ? 100.0*vYellow[d]/vIll[d] : 0;
+        vPrint(String.format("%-5s        %6.2f%% | %6.2f%%   start yellow %5.1f%% | %5.1f%%",
+            ModelData.NAMES[d], 100.0*vIll[d]/vInit, 100*ex[d], y, 100*ModelData.P_START_YELLOW[d]));
+    }
+
+    vPrint("---- waiting (model | data) ----");
+    vPrint(String.format("GP wait <= 3 d          %5.1f%% | 90.0%%  n=%d", 100.0*vGP3/vGP, vGP));
+    vPrint(String.format("specialist <= 30 d      %5.1f%% | 68.9%%  n=%d", 100.0*vSp30/vSp, vSp));
+    vPrint(String.format("specialist > 90 d       %5.1f%% |  5.5%%", 100.0*vSp90/vSp));
+    vPrint(String.format("endoscopy > 90 d        %5.1f%% | %4.1f%%  n=%d", 100.0*vEn90/vEn, 100*Math.exp(-90/ModelData.ENDO_MEAN_WAIT), vEn));
+
+    vPrint("---- tests (model | data) ----");
+    for (int t=0; t<ModelData.N_TESTS; t++){
+        boolean img = ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t];
+        int nf = 0, pf = 0, nc = 0;
+        vPrint("-- " + ModelData.TEST_NAMES[t]);
+        for (int d=0; d<14; d++){
+            if (ModelData.SENS[t][d]>0) nc++;
+            if (vTN[t][d]==0) continue;
+            if (ModelData.IS_MARKER[t] || ModelData.SENS[t][d]>0){
+                vPrint(String.format("   %-5s positive %5.1f%% | %5.1f%%  n=%d",
+                    ModelData.NAMES[d], 100.0*vTPos[t][d]/vTN[t][d], 100*ModelData.SENS[t][d], vTN[t][d]));
+            } else {
+                nf += vTN[t][d];
+                pf += vTPos[t][d];
+            }
+        }
+        if (!img && !ModelData.IS_MARKER[t] && nf>0)
+            vPrint(String.format("   false positive  %5.1f%% | %5.1f%%  n=%d", 100.0*pf/nf, 100*(1-ModelData.SPEC[t]), nf));
+        if (img && vFN[t]>0){
+            double f = 1-Math.pow(ModelData.SPEC[t], 1.0/nc);
+            vPrint(String.format("   false finding per disease %5.1f%% | %5.1f%%  n=%d", 100.0*vFPos[t]/vFN[t], 100*f, vFN[t]));
+        }
+        if (img && vAN[t]>0)
+            vPrint(String.format("   any false finding         %5.1f%% | %5.1f%%  n=%d", 100.0*vAPos[t]/vAN[t], 100*(1-ModelData.SPEC[t]), vAN[t]));
+    }
+
+    vPrint("---- extreme cases ----");
+    vPrint("cured with correct treatments != 1: " + vBadCure);
+    for (int d=0; d<14; d++)
+        vPrint(String.format("%-5s min time to cure %5.0f | course D %3.0f", ModelData.NAMES[d], vMinCure[d], ModelData.T_D[d][0]));
+
+    vPrint("---- fixes ----");
+	vPrint("RED during correct cancer tx   " + vRedInTx + "  (must be 0)");
+	vPrint("discharged by specialist       " + vDischarge);
+	vPrint("patients with 2+ wrong cancer tx  " + vMultiWrong + "  (about 0)");
+	vPrint("GP dropout                        " + vGpDropout + "  (0 in case D)");
+	vPrint(String.format("endoscopy SVF <= 10 d   %5.1f%% | %5.1f%%  n=%d",
+    	100.0*vEndoSvf10/Math.max(1, vEndoSvfN), 100*(1-Math.exp(-10.0/ModelData.ENDO_SVF_MEAN)), vEndoSvfN));
+	vPrint(String.format("endoscopy prio > 90 d   %5.1f%% | %5.1f%%  n=%d",
+    	100.0*vEndoPrio90/Math.max(1, vEndoPrioN), 100*Math.exp(-180.0/ModelData.ENDO_MEAN_WAIT), vEndoPrioN));
+	String[] lab = {"0", "1-3", "4-10", "11-20", ">20"};
+	int tot = 0;
+	for (int k=0; k<5; k++) tot += vSpecHist[k];
+	for (int k=0; k<5; k++)
+    	vPrint(String.format("spec visits %-5s   %5.1f%%", lab[k], 100.0*vSpecHist[k]/Math.max(1, tot)));
+    vOut.flush();
+    vOut.close();
+    vOut = null;
+    verPrinted = true; // only once, for the base
+}
+
+java.io.PrintWriter vOut = null;
+boolean verPrinted = false;
+
+void vPrint(String s){ // to verification.txt, console too small
+    if (verPrinted) return;
+    try {
+        if (vOut==null) vOut = new java.io.PrintWriter(new java.io.FileWriter("verification.txt"));
+        vOut.println(s);
+    } catch (java.io.IOException e){
+        traceln("cannot write verification file: " + e);
+    }
+}
+*/
+
+// experiments 
+
+static long SEED0 = 20261213L;
+static int COMBO_PANEL = 0; // 0 base,1 like S1,2 like S2
+static double COMBO_TMAX_MONTHS = 12;//12=base
+static double COMBO_KREF = 100;// 100 = off
+static double COMBO_PCALL = 0; //0 =no call
+double CALL_DELAY = 14; // days after dropout
+double CALL_COST = 235; // SEK, Region Stockholm 2026
+
+static final double[] WTP = {500000, 1000000}; // SEK/QALY, moderate / severe
+
+// settings of this run, Patient reads them
+int extPanel = 0;
+double tMax = ModelData.T_MAX;
+double kRef = ModelData.K_REF;
+double pCall = 0;
+java.util.Random cohortRng = null;
+boolean batchMode = false; // true in experiment
+double[] lastRow = null; // run results, experiment reads them
+static String STAMP = null; // experiment time
+long runWall = 0;
+
+// metrics of one run
+static final int M_COST = 0, M_QALY = 1, M_RED = 2, M_RED_MOD = 3, M_RED_IBD = 4, M_RED_CA = 5,
+    M_EM_DIED = 6, M_CA_N = 7, M_CA_CURED = 8, M_CA_DIED = 9, M_CA_EARLY = 10, M_DEATHS = 11,
+    M_TTC_SER = 12, M_TTC_IBD = 13, M_TTC_ALL = 14, M_COST_SER = 15, M_QALY_SER = 16,
+    M_SPEC = 17, M_ENDO = 18, M_GP = 19, M_TESTS = 20, M_SELF = 21,
+    M_CALLS = 22, M_CALL_BACK = 23, M_CALL_ORG = 24, NM = 25;
+
+static final String[] M_NAME = {
+    "Cost per patient, SEK", "QALY per patient (10 y, disc.)",
+    "Red stage -> emergency, n", "  of them moderate (HP, IBD), n", "  of them IBD, n", "  of them cancer, n",
+    "Died in emergency, n", "Cancer patients, n (same cohort)", "Cancer cured, n",
+    "Cancer died (emerg. + after tx), n", "Cancer treated at stage I-II, n", "All deaths, n",
+    "Time to cure, serious, d", "Time to cure, IBD, d", "Time to cure, all, d",
+    "Cost per patient, serious, SEK", "QALY per patient, serious",
+    "Was at specialist, %", "Endoscopies per 1000 patients", "GP visits per patient", "Tests per patient",
+    "Self-managed, %", "Nurse calls, n", "Back to GP after call, n", "  of them moderate/serious, n"};
+static final String[] M_FMT = {
+    "%.0f", "%.5f", "%.1f", "%.1f", "%.1f", "%.1f", "%.1f", "%.1f", "%.1f", "%.1f", "%.1f", "%.1f",
+    "%.0f", "%.0f", "%.1f", "%.0f", "%.4f", "%.2f", "%.1f", "%.3f", "%.3f", "%.2f", "%.1f", "%.1f", "%.1f"};
+
+// run counters
+int rN, rRed, rRedMod, rRedIBD, rRedCa, rEmDied, rCaN, rCaCured, rCaDied, rCaEarly, rDeaths;
+int rCured, rIBDCured, rSpec, rSelf, rCalls, rCallBack, rCallOrg;
+double rCost, rQaly, rCostSer, rQalySer, rCureT, rSerCureT, rIBDCureT, rEndo, rGP, rTests;
+
+// first line of Main "On startup"
+void startRun(){
+    applyScenario(scenario);
+    long sd = repSeed(rep);
+    cohortRng = new java.util.Random(sd);// patients + diseases
+    getDefaultRandomGenerator().setSeed(sd*31+7);// pathway
+    resetRep();
+    runWall = System.currentTimeMillis();
+    if (rep==0){ // check test order: should be calprotectin, FIT, CA-125
+        traceln("===== " + scenarioName(scenario) + " | extra tests: "
+            + ModelData.TEST_NAMES[Patient.T_CALPRO] + ", " + ModelData.TEST_NAMES[Patient.T_FIT] + ", "
+            + ModelData.TEST_NAMES[Patient.T_CA125] + " =====");
+    }
+}
+
+static long repSeed(int r){
+    return SEED0 + 1000003L*r;
+}
+
+void endRun(){ // all patients left
+    lastRow = repRow();
+    traceln(fmt("S%d rep %d | cost %.0f | QALY %.4f | red %.0f | cancer %.0f: cured %.0f, died %.0f | %.1f s",
+        scenario, rep, lastRow[M_COST], lastRow[M_QALY], lastRow[M_RED],
+        lastRow[M_CA_N], lastRow[M_CA_CURED], lastRow[M_CA_DIED], (System.currentTimeMillis()-runWall)/1000.0));
+    if (!batchMode){ // single run from Simulation
+        printStats();
+        //printVerification();
+    }
+    finishSimulation();
+}
+
+void applyScenario(int s){
+    extPanel = 0;
+    tMax = ModelData.T_MAX;
+    kRef = ModelData.K_REF;
+    pCall = 0;
+    switch (s){
+        case 0: break;
+        case 1: extPanel = 1; break;// +FIT +calpro
+        case 2: extPanel = 2; break;// +CA-125 women 50+
+        case 3: tMax = months(6); break;
+        case 4: kRef = 4; break;
+        case 5: kRef = 8; break;
+        case 6: pCall = 0.25; break;
+        case 7: pCall = 0.50; break;
+        case 8: pCall = 0.75; break;
+        case 9: extPanel = 2; pCall = 0.25; break;
+        case 10: extPanel = 2; pCall = 0.50; break;
+        default: error("unknown scenario " + s);
+    }
+}
+
+static String scenarioName(int s){
+    switch (s){
+        case 0: return "S0 base";
+        case 1: return "S1 first visit +FIT +calprotectin";
+        case 2: return "S2 first visit +FIT +calprotectin +CA-125 (women 50+)";
+        case 3: return "S3 T_MAX 6 months";
+        case 4: return "S4 K_REF 4 failed courses";
+        case 5: return "S5 K_REF 8 failed courses";
+        case 6: return "S6 nurse call, return 25%";
+        case 7: return "S7 nurse call, return 50%";
+        case 8: return "S8 nurse call, return 75%";
+        case 9: return "S9 S2 + nurse call 25%";
+        case 10: return "S10 S2 + nurse call 50%";
+    }
+    return "S" + s + " unknown";
+}
+
+static double months(double m){
+    return m*365.0/12;
+}
+
+void resetRep(){
+    rN = rRed = rRedMod = rRedIBD = rRedCa = rEmDied = rCaN = rCaCured = rCaDied = rCaEarly = rDeaths = 0;
+    rCured = rIBDCured = rSpec = rSelf = rCalls = rCallBack = rCallOrg = 0;
+    rCost = rQaly = rCostSer = rQalySer = rCureT = rSerCureT = rIBDCureT = rEndo = rGP = rTests = 0;
+}
+
+void collectRep(Patient p, double t){
+    rN++;
+    rCost += p.totalCost;
+    rQaly += p.qaly;
+    rEndo += p.nEndo;
+    rGP += p.visits;
+    rTests += p.nTests;
+    if (p.atSpecialist) rSpec++;
+    if (p.exitType==4) rSelf++;
+    if (p.exitType==2 || p.exitType==3){ // red always ends in emergency
+        rRed++;
+        if (p.group==1) rRedMod++;
+        if (p.illness == 10) rRedIBD++; // 10 = IBD
+        if (p.group==2) rRedCa++;
+    }
+    if (p.exitType==3) rEmDied++;
+    if (p.exitType==3 || p.exitType==5) rDeaths++;
+    if (p.exitType == 0){
+        rCured++;
+        rCureT += t;
+        if (p.illness==10){
+            rIBDCured++;
+            rIBDCureT += t;
+        }
+    }
+    if (p.group==2){
+        rCaN++;
+        rCostSer += p.totalCost;
+        rQalySer += p.qaly;
+        if (p.exitType==0){
+            rCaCured++;
+            rSerCureT += t;
+        }
+        if (p.exitType==3 || p.exitType==5) rCaDied++;
+        if (p.cancerTx && p.txStage==0) rCaEarly++; // right cancer tx started at green (I-II)
+    }
+    rCalls += p.nCalls;
+    if (p.returnedByCall){
+        rCallBack++;
+        if (p.group>=1) rCallOrg++;
+    }
+}
+
+double[] repRow(){
+    double[] m = new double[NM];
+    m[M_COST] = avg(rCost, rN);
+    m[M_QALY] = avg(rQaly, rN);
+    m[M_RED] = rRed;
+    m[M_RED_MOD] = rRedMod;
+    m[M_RED_IBD] = rRedIBD;
+    m[M_RED_CA] = rRedCa;
+    m[M_EM_DIED] = rEmDied;
+    m[M_CA_N] = rCaN;
+    m[M_CA_CURED] = rCaCured;
+    m[M_CA_DIED] = rCaDied;
+    m[M_CA_EARLY] = rCaEarly;
+    m[M_DEATHS] = rDeaths;
+    m[M_TTC_SER] = avg(rSerCureT, rCaCured);
+    m[M_TTC_IBD] = avg(rIBDCureT, rIBDCured);
+    m[M_TTC_ALL] = avg(rCureT, rCured);
+    m[M_COST_SER] = avg(rCostSer, rCaN);
+    m[M_QALY_SER] = avg(rQalySer, rCaN);
+    m[M_SPEC] = pct(rSpec, rN);
+    m[M_ENDO] = 1000*avg(rEndo, rN);
+    m[M_GP] = avg(rGP, rN);
+    m[M_TESTS] = avg(rTests, rN);
+    m[M_SELF] = pct(rSelf, rN);
+    m[M_CALLS] = rCalls;
+    m[M_CALL_BACK] = rCallBack;
+    m[M_CALL_ORG] = rCallOrg;
+    return m;
+}
+
+// ----- output -----
+static String fmt(String f, Object... a){
+    return String.format(java.util.Locale.US, f, a);
+}
+
+static String nowStamp(){
+    return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date());
+}
+
+// open/close each time so runs don't clash
+static void appendLine(String file, String s){
+    try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(file, true))){
+        w.println(s);
+    } catch (java.io.IOException e){
+        System.err.println("cannot write " + file + ": " + e);
+    }
+}
+
+void expPrint(String s){ // console + experiments.txt
+    traceln(s);
+    appendLine("experiments.txt", s);
+}]]></AdditionalClassCode>
+			<StartupCode><![CDATA[startRun();]]></StartupCode>
+			<Generic>false</Generic>
+			<GenericParameter>
+				<Id>1796078479441</Id>
+				<Name><![CDATA[1796078479441]]></Name>
+				<GenericParameterValue Class="CodeValue">
+					<Code><![CDATA[T extends Agent]]></Code>
+				</GenericParameterValue>
+				<GenericParameterLabel><![CDATA[Параметр настройки:]]></GenericParameterLabel>
+			</GenericParameter>
+			<FlowChartsUsage>ENTITY</FlowChartsUsage>
+			<SamplesToKeep>100</SamplesToKeep>
+			<LimitNumberOfArrayElements>false</LimitNumberOfArrayElements>
+			<ElementsLimitValue>100</ElementsLimitValue>
+			<MakeDefaultViewArea>true</MakeDefaultViewArea>
+			<SceneGridColor/>
+			<SceneBackgroundColor>-4144960</SceneBackgroundColor>
+            <EnvironmentResourceRef></EnvironmentResourceRef>
+            <EnvironmentType>NONE</EnvironmentType>
+            <EnvironmentRotationX>0</EnvironmentRotationX>
+            <EnvironmentRotationY>0</EnvironmentRotationY>
+            <EnvironmentRotationZ>0</EnvironmentRotationZ>
+            <EnvironmentIntensity>1</EnvironmentIntensity>
+			<AgentProperties>
+				<EnvironmentDefinesInitialLocation>true</EnvironmentDefinesInitialLocation>
+				<RotateAnimationTowardsMovement>true</RotateAnimationTowardsMovement>
+				<RotateAnimationVertically>false</RotateAnimationVertically>
+				<VelocityCode Class="CodeUnitValue">
+					<Code><![CDATA[10]]></Code>
+					<Unit Class="SpeedUnits"><![CDATA[MPS]]></Unit>
+				</VelocityCode>
+				<MessageType><![CDATA[Object]]></MessageType>
+				<PhysicalLength Class="CodeUnitValue">
+					<Code><![CDATA[1]]></Code>
+					<Unit Class="LengthUnits"><![CDATA[METER]]></Unit>
+				</PhysicalLength>
+				<PhysicalWidth Class="CodeUnitValue">
+					<Code><![CDATA[1]]></Code>
+					<Unit Class="LengthUnits"><![CDATA[METER]]></Unit>
+				</PhysicalWidth>
+				<PhysicalHeight Class="CodeUnitValue">
+					<Code><![CDATA[1]]></Code>
+					<Unit Class="LengthUnits"><![CDATA[METER]]></Unit>
+				</PhysicalHeight>
+			</AgentProperties>
+			<EnvironmentProperties>
+				<EnableSteps>false</EnableSteps>
+				<StepDurationCode Class="CodeUnitValue">
+					<Code><![CDATA[1.0]]></Code>
+					<Unit Class="TimeUnits"><![CDATA[SECOND]]></Unit>
+				</StepDurationCode>
+				<SpaceType>CONTINUOUS</SpaceType>
+				<WidthCode><![CDATA[500]]></WidthCode>
+				<HeightCode><![CDATA[500]]></HeightCode>
+				<ZHeightCode><![CDATA[0]]></ZHeightCode>
+				<ColumnsCountCode><![CDATA[100]]></ColumnsCountCode>
+				<RowsCountCode><![CDATA[100]]></RowsCountCode>
+				<NeigborhoodType>MOORE</NeigborhoodType>
+				<LayoutType>USER_DEF</LayoutType>
+				<NetworkType>USER_DEF</NetworkType>
+				<ConnectionsPerAgentCode><![CDATA[2]]></ConnectionsPerAgentCode>
+				<ConnectionsRangeCode><![CDATA[50]]></ConnectionsRangeCode>
+				<NeighborLinkFractionCode><![CDATA[0.95]]></NeighborLinkFractionCode>
+				<MCode><![CDATA[10]]></MCode>
+				<LineStyle>SOLID</LineStyle>
+				<LineWidth>1</LineWidth>
+				<LineColor>-16777216</LineColor>
+				<LineZOrder>UNDER_AGENTS</LineZOrder>
+				<LineArrow>NONE</LineArrow>
+				<LineArrowPosition>END</LineArrowPosition>
+			</EnvironmentProperties>
+			<DatasetsCreationProperties>
+				<AutoCreate>true</AutoCreate>
+					<Id>1796078479437</Id>
+					<OccurrenceAtTime>true</OccurrenceAtTime>
+					<OccurrenceDate>1796112000000</OccurrenceDate>
+					<OccurrenceTime Class="CodeUnitValue">
+						<Code><![CDATA[0]]></Code>
+						<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+					</OccurrenceTime>
+					<RecurrenceCode Class="CodeUnitValue">
+						<Code><![CDATA[1]]></Code>
+						<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+					</RecurrenceCode>
+			</DatasetsCreationProperties>
+			<ScaleRuler>
+				<Id>1796078479439</Id>
+				<Name><![CDATA[scale]]></Name>
+				<X>0</X><Y>-150</Y>
+				<PublicFlag>false</PublicFlag>
+				<PresentationFlag>false</PresentationFlag>
+				<ShowLabel>false</ShowLabel>
+				<DrawMode>SHAPE_DRAW_2D3D</DrawMode>
+				<Length>100</Length>
+				<Rotation>0</Rotation>
+				<ScaleType>BASED_ON_LENGTH</ScaleType>
+				<ModelLength>10</ModelLength>
+				<LengthUnits>METER</LengthUnits>
+				<Scale>10</Scale>
+				<InheritedFromParentAgentType>true</InheritedFromParentAgentType>
+			</ScaleRuler>
+			<CurrentLevel>1796078479442</CurrentLevel>
+			<Variables>
+				<Variable Class="Parameter">
+					<Id>1797204273141</Id>
+					<Name><![CDATA[scenario]]></Name>
+					<X>150</X><Y>150</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties SaveInSnapshot="true" ModificatorType="STATIC">
+						<Type><![CDATA[int]]></Type>
+						<UnitType><![CDATA[NONE]]></UnitType>
+						<SdArray>false</SdArray>
+						<ParameterEditor>
+							<Id>1797204273139</Id>
+							<EditorContolType>TEXT_BOX</EditorContolType>
+							<MinSliderValue><![CDATA[0]]></MinSliderValue>
+							<MaxSliderValue><![CDATA[100]]></MaxSliderValue>
+							<DelimeterType>NO_DELIMETER</DelimeterType>
+						</ParameterEditor>
+					</Properties>                 
+				</Variable>
+				<Variable Class="Parameter">
+					<Id>1797204296359</Id>
+					<Name><![CDATA[rep]]></Name>
+					<X>250</X><Y>150</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties SaveInSnapshot="true" ModificatorType="STATIC">
+						<Type><![CDATA[int]]></Type>
+						<UnitType><![CDATA[NONE]]></UnitType>
+						<SdArray>false</SdArray>
+						<ParameterEditor>
+							<Id>1797204296357</Id>
+							<EditorContolType>TEXT_BOX</EditorContolType>
+							<MinSliderValue><![CDATA[0]]></MinSliderValue>
+							<MaxSliderValue><![CDATA[100]]></MaxSliderValue>
+							<DelimeterType>NO_DELIMETER</DelimeterType>
+						</ParameterEditor>
+					</Properties>                 
+				</Variable>
+			</Variables>
+			<Events>
+				<Event>
+					<Id>1796347700557</Id>
+					<Name><![CDATA[arrivals]]></Name>
+					<X>340</X><Y>80</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties TriggerType="timeout" Mode="cyclic">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<Id>1796347700555</Id>
+						<OccurrenceAtTime>true</OccurrenceAtTime>
+						<OccurrenceDate>1796371200000</OccurrenceDate>
+						<OccurrenceTime Class="CodeUnitValue">
+							<Code><![CDATA[0]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</OccurrenceTime>
+						<RecurrenceCode Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</RecurrenceCode>
+						<Condition><![CDATA[false]]></Condition>
+					</Properties>
+					<Action><![CDATA[for (int i = 0; i < PER_DAY && created < N_TOTAL; i++) {
+    add_patients();
+    created++;
+}]]></Action>
+				</Event>
+			</Events>
+
+			<EmbeddedObjects>
+				<EmbeddedObject>
+					<Id>1796080774273</Id>
+					<Name><![CDATA[patients]]></Name>
+					<X>140</X><Y>90</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<PresentationId>1796080774275</PresentationId>
+					<ActiveObjectClass>
+						<PackageName><![CDATA[pal_proj]]></PackageName>
+						<ClassName><![CDATA[Patient]]></ClassName>
+					</ActiveObjectClass>
+					<GenericParameterSubstitute>
+						<GenericParameterSubstituteReference>
+							<PackageName><![CDATA[pal_proj]]></PackageName>
+							<ClassName><![CDATA[Patient]]></ClassName>
+							<ItemName><![CDATA[1796080774264]]></ItemName>
+						</GenericParameterSubstituteReference>
+					</GenericParameterSubstitute>
+					<Parameters>
+					</Parameters>
+					<ReplicationFlag>true</ReplicationFlag>
+					<Replication Class="CodeValue">
+						<Code><![CDATA[100]]></Code>
+					</Replication>
+					<CollectionType>ARRAY_LIST_BASED</CollectionType>
+					<InEnvironment>true</InEnvironment>
+					<InitialLocationType>XYZ</InitialLocationType>
+					<ColumnCode Class="CodeValue">
+						<Code><![CDATA[0]]></Code>
+					</ColumnCode>
+					<RowCode Class="CodeValue">
+						<Code><![CDATA[0]]></Code>
+					</RowCode>
+					<LocationNameCode Class="CodeValue">
+						<Code><![CDATA[""]]></Code>
+					</LocationNameCode>
+					<InitializationType>EMPTY</InitializationType>
+					<InitializationDatabaseTableQuery>
+						<Id>1796080774271</Id>
+						<TableReference>
+						</TableReference>
+					</InitializationDatabaseTableQuery>
+					<InitializationDatabaseType>ONE_AGENT_PER_DATABASE_RECORD</InitializationDatabaseType>
+					<QuantityColumn>
+					</QuantityColumn>
+				</EmbeddedObject>
+			</EmbeddedObjects>
+
+			<Presentation>
+				<Level>
+					<Id>1796078479442</Id>
+					<Name><![CDATA[level]]></Name>
+					<X>0</X><Y>0</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>true</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<DrawMode>SHAPE_DRAW_2D3D</DrawMode>
+					<Z>0</Z>
+					<LevelVisibility>DIM_NON_CURRENT</LevelVisibility>
+
+			<Presentation>
+                <EmbeddedObjectPresentation>
+					<Id>1796080774275</Id>
+					<Name><![CDATA[patients_presentation]]></Name>
+					<X>240</X><Y>90</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>true</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<DrawMode>SHAPE_DRAW_2D3D</DrawMode>
+					<EmbeddedIcon>false</EmbeddedIcon>
+					<Z>0</Z>
+					<Rotation>0.0</Rotation>
+					<ScaleType>AUTOMATICALLY_CALCULATED</ScaleType>
+					<GISScaleForRealEmbeddedObjectPresentationSize>1000</GISScaleForRealEmbeddedObjectPresentationSize>
+					<GISScaleForFixedEmbeddedObjectPresentationSize>1000000000</GISScaleForFixedEmbeddedObjectPresentationSize>
+					<Latitude>0.0</Latitude>
+					<Longitude>0.0</Longitude>
+                </EmbeddedObjectPresentation>
+			</Presentation>
+
+				</Level>
+			</Presentation>
+
+		</ActiveObjectClass>
+		<!--   =========   Active Object Class   ========  -->
+		<ActiveObjectClass>
+			<Id>1796080774261</Id>
+			<Name><![CDATA[Patient]]></Name>
+			<AdditionalClassCode><![CDATA[boolean initialized = false;
+int sex; // 0 male, 1 female
+int age;
+int cohort; // 0: 18-49, 1: 50-69, 2: 70+
+int group; // 0 mild, 1 moderate, 2 serious
+int illness; // true disease 0..13
+int stage; // 0 green, 1 yellow, 2 red
+int startStage;
+double[] belief; // what doctor thinks, prob per disease
+boolean[][] found = new boolean[ModelData.N_TESTS][14]; // endo/CT/TVUS result per disease
+boolean cancerTx = false; // right cancer tx going on, disease frozen
+boolean specIdle = false; // spec visit without new tests
+boolean discharged = false; // spec finished work-up, sent home
+int gpAtRef = -1;
+
+// debug
+double costVisits = 0, costTests = 0, costTx = 0;
+int wrongCancer = 0; // cancer tx for patient without cancer
+double specStart = -1; // first spec visit
+boolean lostTrue = false; // true disease already failed when came to spec
+
+// experiments
+static final int T_CALPRO = 3, T_FIT = 4, T_CA125 = 7; // indexes in TEST_NAMES, main prints them at start
+java.util.Random natRng; // own stream (sex, age, disease, natural history), seeded from main.cohortRng -> same patient in all scenarios
+boolean callPending = false; // nurse call planned for this dropout
+boolean callBack = false; // last call result: back to GP
+boolean returnedByCall = false; // came back thanks to a call at least once
+int nCalls = 0;
+
+int natIndex(double[] w){ // weighted random index, from natRng
+    double r = natRng.nextDouble()*ModelData.sum(w);
+    for (int i=0; i<w.length; i++){
+        r -= w[i];
+        if (r<0) { return i; }
+    }
+    return w.length-1;
+}
+
+double callDelay(){ // call once per dropout
+    if (callPending) { return main.CALL_DELAY; }
+    return infinity;
+}
+
+void nurseCall(){ // AtHomeDropout -> callBranch
+    callPending = false;
+    nCalls++;
+    totalCost += main.CALL_COST;
+    costVisits += main.CALL_COST;
+    callBack = randomTrue(main.pCall);
+    if (callBack){
+        returnedByCall = true;
+        log("NURSE CALL -> back to GP");
+    } else if (!canProgress()){
+        log("NURSE CALL -> stays home, self care");
+    } else {
+        log("NURSE CALL -> stays home");
+    }
+}
+
+int randomIndex(double[] w){ // weighted random index
+    double r = uniform(0, ModelData.sum(w));
+    for (int i=0; i<w.length; i++){
+        r -= w[i];
+        if (r < 0) { return i; }
+    }
+    return w.length-1;
+}
+
+int maxIndex(double[] w){
+    int best = 0;
+    for (int i=1; i<w.length; i++){
+        if (w[i]>w[best]) { best = i; }
+    }
+    return best;
+}
+
+void normalize(){
+    double s = ModelData.sum(belief);
+    for (int d=0; d<14; d++) { belief[d] /= s; }
+}
+
+void initPatient(){
+    if (initialized) { return; }
+    initialized = true;
+    natRng = new java.util.Random(main.cohortRng.nextLong());
+
+    if (natRng.nextDouble()<ModelData.P_FEMALE) { sex = 1; } else { sex = 0; }
+    int ag = natIndex(ModelData.AGE_P);
+    age = ModelData.AGE_LO[ag] + natRng.nextInt(ModelData.AGE_HI[ag]-ModelData.AGE_LO[ag]+1);
+    if (age<50) { cohort = 0; }
+    else if (age < 70) { cohort = 1; }
+    else { cohort = 2; }
+
+    double[] p = ModelData.prior(cohort, sex);
+    illness = natIndex(p);
+    group = ModelData.GROUP_OF[illness];
+    if (natRng.nextDouble() < ModelData.P_START_YELLOW[illness]) { stage = 1; } else { stage = 0; }
+    startStage = stage;
+
+    belief = p.clone(); // doctor starts from prior
+    startTime = time();
+    qalyClock = startTime;
+    main.recInit(this);
+    String sx = "man";
+    if (sex==1) { sx = "woman"; }
+    log("NEW " + sx + " age " + age + " stage " + stage + " | top " + topBelief());
+}
+
+double timeToProgress(int fromStage){ // rates in tab. 9 are per year
+    if (!initialized) { initPatient(); } // natRng must exist
+    if (ModelData.VER_NO_PROGRESSION) { return infinity; }
+    double l;
+    if (fromStage==0) { l = ModelData.L_GY_YEAR[illness]; } else { l = ModelData.L_YR_YEAR[illness]; }
+    if (l <= 0) { return infinity; }
+    return -Math.log(1-natRng.nextDouble())/(l/365.0); // exponential
+}
+
+boolean canProgress(){
+    double l;
+    if (stage == 0) { l = ModelData.L_GY_YEAR[illness]; } else { l = ModelData.L_YR_YEAR[illness]; }
+    return l>0;
+}
+
+static final int CURED = 0, PLACEBO = 1, FAILED = 2, DIED = 3; // tx result
+static final int NX_CURED = 0, NX_RELAPSE = 1, NX_DOCTOR = 2, NX_DROP_HOME = 3, NX_SELF = 4, NX_DIED = 5; // next step
+static final int TREAT = 0, MORE_TESTS = 1, REFER = 2; // decision
+
+int diagnosis = -1;
+int outcome, txStage, next, decision;
+int visits = 0; // GP
+int specVisits = 0;
+int iterations = 0; // tx tries
+int correctTx = 0;
+int refReason = 0; // 0 none,1 suspicion,2 k,3 T,4 fast-track,5 CA-125
+boolean atSpecialist = false;
+boolean fastTrack = false;
+double totalCost = 0;
+double startTime;
+int exitType; // 0 cured,1 horizon,2 emerg survived,3 died,4 self care,5 died after cancer tx
+int last_failed = -1;
+boolean[] failed = new boolean[14]; // tx that did not work
+
+double waitGP(){
+    if (ModelData.VER_NO_WAIT) { return 0; }
+    double t = exponential(0.77); // eq. 3
+    main.recGP(t);
+    return t;
+}
+
+double waitSpec(){
+    if (ModelData.VER_NO_WAIT) { return 0; }
+    double t;
+    if (specVisits==0){ // first visit, common queue eq. 4-5
+        t = lognormal(ModelData.SPEC_WAIT_MU, ModelData.SPEC_WAIT_SIGMA, 0);
+        if (!fastTrack) { main.recSpec(t); }
+    } else if (randomTrue(ModelData.FOLLOWUP_ON_TIME)){ // follow-up on time
+        t = 0;
+    } else { // follow-up late
+        t = exponential(1.0/ModelData.FOLLOWUP_LATE_MEAN);
+    }
+    if (fastTrack) { t = t/2; }
+    if (specVisits == 0 && !pending.isEmpty()){
+		t = Math.max(t,resultsTime()); // wait for GP results
+    }
+    return t;
+}
+
+double dropoutHorizon(){
+    return Math.max(0, startTime+ModelData.HORIZON-time());
+}
+
+boolean[] test_done = new boolean[ModelData.N_TESTS];
+boolean[] test_pos = new boolean[ModelData.N_TESTS];
+int[] test_count = new int[ModelData.N_TESTS];
+ArrayList<Integer> pending = new ArrayList<Integer>(); // waiting for result
+double resultsAt = 0;
+int nTests = 0;
+int nEndo = 0;
+
+void orderTest(int t){
+    if (test_count[t]>0 && !atSpecialist) { return; } // GP doesn't repeat
+    test_count[t]++;
+    test_done[t] = true;
+    pending.add(t);
+    if (atSpecialist) { specIdle = false; }
+    nTests++;
+    if (ModelData.IS_ENDO[t]) { nEndo++; }
+    totalCost += ModelData.T_PRICE[t];
+    costTests += ModelData.T_PRICE[t];
+    double fin = time()+testTime(t);
+    if (fin > resultsAt) { resultsAt = fin; }
+}
+
+double testTime(int t){
+    if (ModelData.VER_NO_WAIT) { return 0; }
+    if (ModelData.IS_ENDO[t]){
+        double w;
+        if (fastTrack){ // SVF, block A
+            w = exponential(1.0/ModelData.ENDO_SVF_MEAN);
+            main.recEndoSvf(w);
+        } else if (screenPositive() || hbPositive()){ // prioritised, not full fast-track (sec. 4.3)
+            w = exponential(1.0/ModelData.ENDO_MEAN_WAIT)/2;
+            main.recEndoPrio(w);
+        } else { // normal queue
+            w = exponential(1.0/ModelData.ENDO_MEAN_WAIT);
+            main.recEndo(w);
+        }
+        return w+ModelData.T_RESULT[t];
+    }
+    double d = ModelData.T_WAIT[t] + ModelData.T_RESULT[t]; // lab
+    if (fastTrack) { d = d/2; }
+    return d;
+}
+
+double resultsTime(){
+    return Math.max(0, resultsAt-time());
+}
+
+boolean screenPositive(){
+    return test_pos[2] || test_pos[3] || test_pos[4];
+}
+
+boolean tooManyTries(){ // limit depends on age
+    int lim = 1;
+    if (age<40) { lim = 3; }
+    else if (age<=50) { lim = 2; }
+    return iterations>=lim;
+}
+
+boolean hbPositive(){
+    return test_pos[0];
+}
+
+boolean canDoEndo(){
+    return fastTrack || screenPositive() || tooManyTries() || hbPositive();
+}
+
+boolean canOrder(int t){
+    if (ModelData.IS_MARKER[t]) { return false; }
+    if (pending.contains(t)) { return false; }
+    if (ModelData.T_SPEC_ONLY[t] && !atSpecialist) { return false; }
+    if (atSpecialist){
+        if (ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t]) { return test_count[t] <= ModelData.MAX_ENDO_REPEATS; } // spec: imaging can be repeated
+        if (test_pos[t]) { return false; } // positive lab -> go to confirmation, no repeat
+        return test_count[t]<=ModelData.MAX_SPEC_REPEATS; // negative lab can be repeated
+    }
+    // GP
+    if (test_done[t]) { return false; }
+    if (ModelData.IS_ENDO[t] && !canDoEndo()) { return false; }
+    if (ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t]){
+        return test_count[t] <= ModelData.MAX_ENDO_REPEATS;
+    }
+    return true;
+}
+
+int bestTest(int d, boolean allowEndo){ // best test for disease d
+    boolean preferEndo = atSpecialist || (screenPositive() && tooManyTries()) || hbPositive();
+    int best = -1;
+    for (int t=0; t<ModelData.N_TESTS; t++){
+        if (!canOrder(t) || ModelData.SENS[t][d]<=0) { continue; }
+        if (!allowEndo && (ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t])) { continue; }
+        if (best<0){
+            best = t;
+            continue;
+        }
+        if (test_count[t] != test_count[best]){ // new tests before repeats
+            if (test_count[t]<test_count[best]) { best = t; }
+            continue;
+        }
+        boolean endoT = ModelData.IS_ENDO[t];
+        boolean endoB = ModelData.IS_ENDO[best];
+        if (endoT != endoB){ // endo vs lab: depends on preferEndo
+            if (endoT==preferEndo) { best = t; }
+        } else if (ModelData.T_PRICE[t] < ModelData.T_PRICE[best]){ // same kind -> cheaper
+            best = t;
+        }
+    }
+    return best;
+}
+
+boolean covered(int d, ArrayList<Integer> chosen){ // d already has a test in list
+    for (int i=0; i<chosen.size(); i++){
+        int t = chosen.get(i);
+        if (!ModelData.IS_MARKER[t] && ModelData.SENS[t][d]>0) { return true; }
+    }
+    return false;
+}
+
+// up to n tests: most likely disease with free test, 2nd slot can go to cancer (3% rule)
+void pickTests(int n){
+    int[] ord = new int[14]; // diseases by belief, biggest first
+    for (int i=0; i<14; i++) { ord[i] = i; }
+    for (int i=1; i<14; i++){
+        int x = ord[i];
+        int j = i-1;
+        while (j>=0 && belief[ord[j]] < belief[x]){
+            ord[j+1] = ord[j];
+            j--;
+        }
+        ord[j+1] = x;
+    }
+
+    ArrayList<Integer> chosen = new ArrayList<Integer>();
+    for (int s=0; s<n; s++){
+        int t = -1;
+        if (s==1){ // 3% rule for cancers
+            double cs = 0;
+            int top = -1;
+            for (int c=11; c<=13; c++){
+                if (covered(c, chosen) || imagingConfirmed(c)) { continue; }
+                cs += belief[c];
+                if (top<0 || belief[c]>belief[top]) { top = c; }
+            }
+            if (cs > ModelData.CANCER_THRESHOLD){
+                int tc = bestTest(top, true);
+                if (tc>=0 && !chosen.contains(tc)) { t = tc; }
+            }
+        }
+        for (int k=0; k<14 && t<0; k++){ // otherwise by belief order
+            int d = ord[k];
+            if (covered(d, chosen) || imagingConfirmed(d)) { continue; }
+            int tc = bestTest(d, k<=1); // GP endo only for top 2
+            if (tc >= 0 && !chosen.contains(tc)) { t = tc; }
+        }
+        if (t<0) { break; }
+        chosen.add(t);
+        orderTest(t);
+    }
+}
+
+int orderAllTests(int d){ // all tests for d, least done first
+    int minC = 1000000;
+    for (int t=0; t<ModelData.N_TESTS; t++){
+        if (canOrder(t) && ModelData.SENS[t][d]>0 && test_count[t]<minC) { minC = test_count[t]; }
+    }
+    if (minC==1000000) { return 0; }
+    int n = 0;
+    for (int t=0; t<ModelData.N_TESTS; t++){
+        if (canOrder(t) && ModelData.SENS[t][d] > 0 && test_count[t]==minC){
+            orderTest(t);
+            n++;
+        }
+    }
+    return n;
+}
+
+void runTest(int t){
+    if (ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t]){ // imaging, result per disease
+        runImaging(t);
+        return;
+    }
+    double pTrue = sensOf(t, illness);
+    if (!ModelData.IS_MARKER[t] && pTrue<=0) { pTrue = falsePos(t); }
+    boolean pos = randomTrue(pTrue);
+    test_pos[t] = pos;
+    main.recTest(t, illness, pos);
+
+    for (int d=0; d<14; d++){ // bayes
+        double p = sensOf(t, d);
+        if (!ModelData.IS_MARKER[t] && p <= 0) { p = falsePos(t); }
+        if (pos) { belief[d] *= p; } else { belief[d] *= 1-p; }
+    }
+    normalize();
+}
+
+void runImaging(int t){
+    boolean any = false;
+    for (int d=0; d<14; d++){
+        if (ModelData.SENS[t][d]<=0) { continue; }
+        double p;
+        if (d==illness) { p = sensOf(t, d); } else { p = falseFind(t); }
+        boolean pos = randomTrue(p);
+        found[t][d] = pos;
+        main.recImg(t, d, illness, pos);
+        if (pos) { any = true; }
+        for (int k=0; k<14; k++){ // bayes for this finding
+            double pk;
+            if (k==d) { pk = sensOf(t, d); } else { pk = falseFind(t); }
+            if (pos) { belief[k] *= pk; } else { belief[k] *= 1-pk; }
+        }
+    }
+    if (ModelData.SENS[t][illness] <= 0) { main.recImgAny(t, any); } // test can't see patient's disease
+    test_pos[t] = any;
+    normalize();
+}
+
+double falseFind(int t){ // per disease, so that total false finding = 1-SPEC
+    if (ModelData.VER_PERFECT_TESTS) { return 0; }
+    int n = 0;
+    for (int d=0; d<14; d++){
+        if (ModelData.SENS[t][d]>0) { n++; }
+    }
+    return 1-Math.pow(ModelData.SPEC[t], 1.0/n);
+}
+
+boolean imagingConfirmed(int d){
+    for (int t=0; t<ModelData.N_TESTS; t++){
+    	if (belief[d]<=0) { continue; } // impossible, e.g. OC in men
+        if ((ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t]) && test_done[t] && found[t][d]) { return true; }
+    }
+    return false;
+}
+
+boolean caPositive(){ // woman 50+ with CA-125 +
+    return ModelData.CA_RULE && sex==1 && age>=50 && test_done[7] && test_pos[7];
+}
+
+void processResults(){
+    String r = "";
+    for (int i=0; i<pending.size(); i++){
+        int t = pending.get(i);
+        runTest(t);
+        r += ModelData.TEST_NAMES[t] + resultSign(t) + " ";
+    }
+    pending.clear();
+    resultsAt = time();
+    log("results " + r + "| top " + topBelief());
+}
+
+boolean testConfirmed(int d){ // specific test positive for d
+    for (int t=0; t<ModelData.N_TESTS; t++){
+        if (ModelData.IS_MARKER[t] || !test_done[t] || ModelData.SENS[t][d]<=0) { continue; }
+        if (ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t]){
+            if (found[t][d]) { return true; }
+        } else if (test_pos[t]){
+            return true;
+        }
+    }
+    return false;
+}
+
+boolean needConfirm(int d){ // cancer and IBD treated only after confirm
+    return ModelData.GROUP_OF[d]==2 || d==10;
+}
+
+boolean tryAgain(int d){ // failed but worth another try
+    if (belief[d] >= ModelData.CONFIRMED_BELIEF) { return true; } // doctor is sure
+    if (d==10 && atSpecialist && imagingConfirmed(d) && belief[d]>=ModelData.SUSPECT_MIN) { return true; } // IBD seen on colonoscopy, step up therapy
+    return testConfirmed(d) && belief[d]>=ModelData.TRY_CONFIRMED_BELIEF; // confirmed by test
+}
+
+void doVisit(){ // GP
+    visits++;
+    totalCost += ModelData.GP_VISIT_COST;
+    costVisits += ModelData.GP_VISIT_COST;
+    if (visits==1){ // first visit: Hb, CRP, tTG
+        orderTest(0);
+        orderTest(1);
+        orderTest(2);
+        if (main.extPanel >= 1){ // exp. 1A
+            orderTest(T_CALPRO);
+            orderTest(T_FIT);
+        }
+        if (main.extPanel>=2 && sex==1 && age>=50) { orderTest(T_CA125); } // exp. 1B
+    } else {
+        pickTests(2);
+    }
+    log("GP visit " + visits + " | tests " + pendingNames());
+}
+
+void doSpecVisit(){
+    if (!pending.isEmpty()) { processResults(); } // GP results ready at first visit
+    atSpecialist = true;
+    specVisits++;
+    totalCost += ModelData.SPEC_VISIT_COST;
+    costVisits += ModelData.SPEC_VISIT_COST;
+    if (specVisits==1){
+        specStart = time();
+        lostTrue = failed[illness]; // debug, before reset
+        for (int d=0; d<14; d++) { failed[d] = false; } // spec starts over
+        last_failed = -1;
+    }
+    specIdle = true; // orderTest sets false
+    int top = maxIndex(belief);
+    if (needConfirm(top) && imagingConfirmed(top) && belief[top]>=ModelData.CONFIRMED_BELIEF){ // already seen on imaging -> treat now (SVF)
+        specIdle = false;
+        log("SPEC visit " + specVisits + " | confirmed " + ModelData.NAMES[top] + ", no tests");
+        return;
+    }
+    int n = ModelData.SPEC_TESTS;
+    if (specVisits==1 && refReason==5 && canOrder(11)){ // CA-125 referral: gyn does TVUS first
+        orderTest(11);
+        n--;
+    }
+    pickTests(n);
+    if (pending.isEmpty()) { workupEndo(); } // nothing to test -> endo never done
+    log("SPEC visit " + specVisits + " | tests " + pendingNames());
+}
+
+void workupEndo(){ // undone endo that covers most belief
+    int best = -1;
+    double bestB = 0;
+    for (int t=0; t<ModelData.N_TESTS; t++){
+        if (!ModelData.IS_ENDO[t] || test_count[t]>0 || !canOrder(t)) { continue; }
+        double b = 0;
+        for (int d=0; d<14; d++){
+            if (ModelData.SENS[t][d] > 0) { b += belief[d]; }
+        }
+        if (b>bestB){
+            best = t;
+            bestB = b;
+        }
+    }
+    if (best>=0) { orderTest(best); }
+}
+
+boolean canTry(int d){ // disease can still be treated
+    return (atSpecialist || !ModelData.SPECIALIST_ONLY[d])
+        && (!failed[d] || tryAgain(d))
+        && belief[d]>=ModelData.MIN_TRY_BELIEF
+        && !lowSuspect(d);
+}
+
+boolean candidatesLeft(){
+    for (int d=0; d<14; d++){
+        if (canTry(d)) { return true; }
+    }
+    return false;
+}
+
+double[] getCandidates(){ // belief without failed tx (unless worth retry)
+    double[] cand = belief.clone();
+    if (ModelData.TRY_EACH_ONCE){
+        if (!candidatesLeft()){ // all tried -> start again
+            for (int d=0; d<14; d++) { failed[d] = false; }
+        }
+        for (int d=0; d<14; d++){
+            if ((failed[d] && !tryAgain(d)) || lowSuspect(d)) { cand[d] = 0; }
+        }
+    } else if (ModelData.NO_REPEAT_FAILED && last_failed>=0){
+        cand[last_failed] = 0;
+    }
+    return cand;
+}
+
+boolean lowSuspect(int d){ // cancer/IBD without real suspicion and finding
+    return needConfirm(d) && belief[d]<ModelData.SUSPECT_MIN && !imagingConfirmed(d);
+}
+
+void decideNext(){
+    if (atSpecialist) { decideSpec(); }
+    else { decideGP(); }
+    String dx = "-";
+    if (diagnosis>=0) { dx = ModelData.NAMES[diagnosis]; }
+    log("decision " + ModelData.DEC_NAME[decision] + " | dx " + dx + " | refReason " + refReason + " | tests " + pendingNames());
+}
+
+void decideGP(){
+    if (seriousSuspect()){ // cancer/IBD suspected -> all tests + fast-track (sec. 4.5)
+        startFastTrack();
+        orderAllTests(maxIndex(belief));
+        diagnosis = maxIndex(belief);
+        decision = REFER;
+        return;
+    }
+    if (caPositive()){ // woman 50+ CA-125 + -> gyn
+        decision = REFER;
+        refReason = 5;
+        return;
+    }
+    int top = maxIndex(belief);
+    if (belief[top]>=ModelData.CONFIRMED_BELIEF && !ModelData.SPECIALIST_ONLY[top]){ // sure and GP can treat -> treat, skip k/T
+        diagnosis = top;
+        decision = TREAT;
+        return;
+    }
+    if (iterations >= main.kRef){ // k tries -> refer
+        decision = REFER;
+        refReason = 2;
+        return;
+    }
+    if (time()-startTime>=main.tMax){ // T days -> refer
+        decision = REFER;
+        refReason = 3;
+        return;
+    }
+
+    double[] cand = getCandidates();
+    if (ModelData.DIAG_ARGMAX) { diagnosis = maxIndex(cand); } else { diagnosis = randomIndex(cand); }
+    if (!ModelData.SPECIALIST_ONLY[diagnosis]){ // GP can treat it
+        decision = TREAT;
+        return;
+    }
+    if (orderAllTests(diagnosis)>0){ // spec-only disease, test it first
+        decision = MORE_TESTS;
+        return;
+    }
+    if (belief[diagnosis] >= ModelData.REF_CONFIDENCE){ // no tests left and suspicion high -> refer
+        decision = REFER;
+        refReason = 1;
+        return;
+    }
+
+    // not sure -> treat best of what GP can treat
+    double[] w = cand.clone();
+    for (int d=0; d<14; d++){
+        if (ModelData.SPECIALIST_ONLY[d]) { w[d] = 0; }
+    }
+    if (ModelData.sum(w)==0){ // nothing in candidates, take full belief
+        w = belief.clone();
+        for (int d=0; d<14; d++){
+            if (ModelData.SPECIALIST_ONLY[d]) { w[d] = 0; }
+        }
+    }
+    diagnosis = maxIndex(w);
+    decision = TREAT;
+}
+
+void decideSpec(){
+    double[] cand = getCandidates();
+    diagnosis = maxIndex(cand);
+    if (needConfirm(diagnosis)) { startFastTrack(); } // cancer/IBD main hypothesis -> faster
+    if (needConfirm(diagnosis) && !imagingConfirmed(diagnosis)){ // not confirmed yet
+        if (orderAllTests(diagnosis) > 0){ // confirm first
+            decision = MORE_TESTS;
+            return;
+        }
+        // nothing to confirm with -> best that doesn't need confirm
+        double[] w = cand.clone();
+        for (int d=0; d<14; d++){
+            if (needConfirm(d) && !imagingConfirmed(d)) { w[d] = 0; }
+        }
+        if (ModelData.sum(w)==0){
+            w = belief.clone();
+            for (int d=0; d<14; d++){
+                if (needConfirm(d) && !imagingConfirmed(d)) { w[d] = 0; }
+            }
+        }
+        diagnosis = maxIndex(w);
+    }
+    decision = TREAT;
+}
+
+void startTreatment(){
+	log("start tx " + ModelData.NAMES[diagnosis] + " | iteration " + (iterations+1));
+    iterations++;
+    boolean ok = diagnosis==illness;
+    if (ok){
+        correctTx++;
+        txStage = stage;
+    } else {
+        txStage = 0;
+    }
+    totalCost += ModelData.T_COST[diagnosis][txStage];
+    costTx += ModelData.T_COST[diagnosis][txStage];
+    if (!ok && ModelData.GROUP_OF[diagnosis]==2) { wrongCancer++; }
+
+    double e = 0;
+    if (ok){
+        e = ModelData.T_EFF[illness][stage];
+        if (ModelData.VER_PERFECT_TX) { e = 1; }
+    }
+    if (ok && atSpecialist && group!=2) { e = 1-(1-e)*ModelData.K_SPEC; } // spec works better, eq. 8
+
+    if (ok && group==2){ // right cancer tx: disease stops, survived or died
+        cancerTx = true;
+        disease.fireEvent("TREATED");
+        if (randomTrue(e)) { outcome = CURED; } else { outcome = DIED; }
+        return;
+    }
+    double p = ModelData.T_PLACEBO[illness][stage];
+    if (ModelData.GROUP_OF[diagnosis] == 2) { p = 0; } // wrong cancer tx, no placebo
+    if (randomTrue(e)) { outcome = CURED; }
+    else if (randomTrue(p)) { outcome = PLACEBO; }
+    else { outcome = FAILED; }
+}
+
+double treatmentTime(){
+    if (outcome==FAILED && ModelData.T_CHECK[diagnosis][txStage]>0){
+        return ModelData.T_CHECK[diagnosis][txStage]; // failed -> comes back at check time
+    }
+    return ModelData.T_D[diagnosis][txStage];
+}
+
+double relapseTime(){
+    double m = ModelData.T_RELAPSE[illness][stage];
+    if (m<=0) { m = 45; }
+    return exponential(1.0/m);
+}
+
+void updateBelief(){ // tx didn't work (tab. 15)
+    last_failed = diagnosis;
+    failed[diagnosis] = true;
+    boolean plc = outcome==PLACEBO;
+    for (int d=0; d<14; d++){
+        double p = ModelData.T_PLACEBO[d][0];
+        double like;
+        if (plc) { like = p; } else { like = 1-p; }
+        if (d==diagnosis) { like *= 1-ModelData.T_EFF[d][0]; }
+        belief[d] *= Math.pow(like, ModelData.TX_EVIDENCE_WEIGHT);
+    }
+    normalize();
+    if (ModelData.GROUP_OF[diagnosis]==2){ // wrong cancer tx: histology shows no tumour -> ruled out
+        belief[diagnosis] = 0;
+        for (int t=0; t<ModelData.N_TESTS; t++) { found[t][diagnosis] = false; }
+        normalize();
+        log("histology: no " + ModelData.NAMES[diagnosis]);
+    }
+}
+
+void chooseNext(){ // after tx
+    if (outcome==CURED){
+        next = NX_CURED;
+        return;
+    }
+    if (outcome == DIED){
+        next = NX_DIED;
+        return;
+    }
+    updateBelief();
+    if (atSpecialist && specIdle && !candidatesLeft()){ // spec: no new tests, all tried -> discharge
+        discharged = true;
+        main.vDischarge++;
+        if (canProgress()) { next = NX_DROP_HOME; } else { next = NX_SELF; } // back only with alarm
+        return;
+    }
+    if (!atSpecialist && randomTrue(ModelData.Q_DROPOUT)){ // GP dropout
+        if (canProgress() || main.pCall>0) { next = NX_DROP_HOME; } else { next = NX_SELF; } // with nurse call everyone waits at home
+        return;
+    }
+    if (outcome==PLACEBO) { next = NX_RELAPSE; } else { next = NX_DOCTOR; } // placebo -> relapse later, failed -> back to doctor
+}
+
+void afterTreatment(){
+    chooseNext();
+    callPending = main.pCall>0 && next==NX_DROP_HOME && !discharged; // call only GP dropouts
+    if (callPending) { log("nurse call planned in " + main.CALL_DELAY + " days"); }
+    boolean home = next==NX_DROP_HOME || next==NX_SELF;
+    if (home && !discharged) { wasDropout = true; }
+    String c = "wrong";
+    if (diagnosis==illness) { c = "correct"; }
+    log("treated " + ModelData.NAMES[diagnosis] + " (" + c + ") -> " + ModelData.OUT_NAME[outcome] + " | next " + ModelData.NEXT_NAME[next] + " | top " + topBelief());
+    if (home && discharged) { log("DISCHARGE, work-up done"); }
+}
+
+boolean alarm = false;
+
+void onYellow(){ // green -> yellow, maybe alarm symptom
+    if (natRng.nextDouble() >= ModelData.P_ALARM[illness]){
+        log("YELLOW, no alarm");
+        return;
+    }
+    alarm = true;
+    double T = time()-startTime;
+	for (int d=0; d<14; d++){ // bayes, alarm seen
+    	double pa = ModelData.P_ALARM[d]*(1-Math.exp(-ModelData.L_GY_YEAR[d]/365.0*T));
+    	belief[d] *= 1-(1-ModelData.P_ALARM_BG)*(1-pa); // P_ALARM_BG = 0.05
+	}
+	normalize();
+    log("YELLOW, alarm | top " + topBelief());
+}
+
+boolean seriousSuspect(){ // cancer or IBD is top
+    int d = maxIndex(belief);
+    return ModelData.GROUP_OF[d]==2 || d==10;
+}
+
+void startFastTrack(){
+    if (!fastTrack) { log("FAST-TRACK"); }
+    fastTrack = true;
+    if (refReason==0) { refReason = 4; }
+}
+
+void doEmergency(){
+    if (cancerTx) { main.vRedInTx++; } // must stay 0
+    totalCost += ModelData.T_COST[illness][2];
+    if (randomTrue(ModelData.T_EFF[illness][2])) { exitType = 2; } else { exitType = 3; }
+    log("RED -> emergency -> " + ModelData.EXIT_NAME[exitType]);
+}
+
+void exitModel(int type){
+    exitType = type;
+    finalizeQaly();
+    log(String.format("EXIT %s | cost %.0f | QALY %.3f", ModelData.EXIT_NAME[type], totalCost, qaly));
+    if (ModelData.VER_TRACE) { main.showRoute(this); }
+    main.recSpecVisits(specVisits);
+    if (wrongCancer >= 2) { main.vMultiWrong++; }
+	if (wasDropout) { main.vGpDropout++; }
+    main.collect(this);
+    main.remove_patients(this);
+}
+
+double qaly = 0; // discounted, from symptoms to horizon
+double qalyClock; // last count time
+
+double qalyPart(double u, double t1, double t2){ // discounted QALY with utility u, t1..t2, cut by horizon
+    t2 = Math.min(t2, startTime+ModelData.QALY_HORIZON);
+    if (t2<=t1) { return 0; }
+    double r = Math.log(1+ModelData.DISCOUNT);
+    double a = (t1-startTime)/365.0;
+    double b = (t2 - startTime)/365.0;
+    return u*(Math.exp(-r*a)-Math.exp(-r*b))/r;
+}
+
+void accrueQaly(){ // since last count, current stage
+    qaly += qalyPart(ModelData.U_STATE[illness][stage], qalyClock, time());
+    qalyClock = time();
+}
+
+void finalizeQaly(){ // rest until horizon after exit
+    accrueQaly();
+    double now = time();
+    double end = startTime+ModelData.QALY_HORIZON;
+    if (exitType==0 || exitType==2){ // cured / survived emergency
+        qaly += qalyPart(ModelData.U_AFTER[illness][stage], now, end);
+    } else if (exitType==4 || exitType == 1){ // self care / horizon, lives with disease
+        qaly += qalyPart(ModelData.U_STATE[illness][stage], now, end);
+    } else if (exitType==5){ // died after cancer tx within 5 y
+        double S = ModelData.T_EFF[illness][txStage]; // 5 y survival for this stage
+        double h = -Math.log(S)/(5*365.0); // constant daily risk, like eq. 7
+        double tDeath = -Math.log(1-uniform()*(1-S))/h; // death time given death < 5 y
+        qaly += qalyPart(ModelData.U_STATE[illness][2], now, now+tDeath);
+    }
+}
+
+// log for route check
+StringBuilder logBuf = new StringBuilder();
+boolean wasDropout = false;
+
+void log(String s){
+    if (!ModelData.VER_TRACE) { return; }
+    logBuf.append(String.format("  day %5.0f | %s%n", time()-startTime, s));
+}
+
+String topBelief(){ // top 3 for doctor
+    boolean[] used = new boolean[14];
+    String s = "";
+    for (int k=0; k<3; k++){
+        int best = -1;
+        for (int d=0; d<14; d++){
+            if (!used[d] && (best<0 || belief[d]>belief[best])) { best = d; }
+        }
+        used[best] = true;
+        s += ModelData.NAMES[best] + String.format(" %.2f  ", belief[best]);
+    }
+    return s;
+}
+
+String pendingNames(){
+    String s = "";
+    for (int i=0; i<pending.size(); i++) { s += ModelData.TEST_NAMES[pending.get(i)] + " "; }
+    return s;
+}
+
+String resultSign(int t){ // for log; imaging -> list of found
+    if (ModelData.IS_ENDO[t] || ModelData.T_SPEC_ONLY[t]){
+        String s = "[";
+        for (int d=0; d<14; d++){
+            if (found[t][d]) { s += ModelData.NAMES[d] + " "; }
+        }
+        return s + "]";
+    }
+    if (test_pos[t]) { return "+"; }
+    return "-";
+}
+
+double sensOf(int t, int d){ // perfect in extreme case
+    if (ModelData.VER_PERFECT_TESTS && !ModelData.IS_MARKER[t]){
+        if (ModelData.SENS[t][d]>0) { return 1; }
+        return 0;
+    }
+    return ModelData.SENS[t][d];
+}
+
+double falsePos(int t){ // lab false positive
+    if (ModelData.VER_PERFECT_TESTS) { return 0; }
+    return 1-ModelData.SPEC[t];
+}]]></AdditionalClassCode>
+			<Generic>false</Generic>
+			<GenericParameter>
+				<Id>1796080774264</Id>
+				<Name><![CDATA[1796080774264]]></Name>
+				<GenericParameterValue Class="CodeValue">
+					<Code><![CDATA[T extends Agent]]></Code>
+				</GenericParameterValue>
+				<GenericParameterLabel><![CDATA[Generic parameter:]]></GenericParameterLabel>
+			</GenericParameter>
+			<FlowChartsUsage>ENTITY</FlowChartsUsage>
+			<SamplesToKeep>100</SamplesToKeep>
+			<LimitNumberOfArrayElements>false</LimitNumberOfArrayElements>
+			<ElementsLimitValue>100</ElementsLimitValue>
+			<MakeDefaultViewArea>true</MakeDefaultViewArea>
+			<SceneGridColor/>
+			<SceneBackgroundColor>-4144960</SceneBackgroundColor>
+            <EnvironmentResourceRef></EnvironmentResourceRef>
+            <EnvironmentType>NONE</EnvironmentType>
+            <EnvironmentRotationX>0</EnvironmentRotationX>
+            <EnvironmentRotationY>0</EnvironmentRotationY>
+            <EnvironmentRotationZ>0</EnvironmentRotationZ>
+            <EnvironmentIntensity>1</EnvironmentIntensity>
+			<AgentProperties>
+				<EnvironmentDefinesInitialLocation>true</EnvironmentDefinesInitialLocation>
+				<RotateAnimationTowardsMovement>true</RotateAnimationTowardsMovement>
+				<RotateAnimationVertically>false</RotateAnimationVertically>
+				<VelocityCode Class="CodeUnitValue">
+					<Code><![CDATA[10]]></Code>
+					<Unit Class="SpeedUnits"><![CDATA[MPS]]></Unit>
+				</VelocityCode>
+				<MessageType><![CDATA[Object]]></MessageType>
+				<PhysicalLength Class="CodeUnitValue">
+					<Code><![CDATA[1]]></Code>
+					<Unit Class="LengthUnits"><![CDATA[METER]]></Unit>
+				</PhysicalLength>
+				<PhysicalWidth Class="CodeUnitValue">
+					<Code><![CDATA[1]]></Code>
+					<Unit Class="LengthUnits"><![CDATA[METER]]></Unit>
+				</PhysicalWidth>
+				<PhysicalHeight Class="CodeUnitValue">
+					<Code><![CDATA[1]]></Code>
+					<Unit Class="LengthUnits"><![CDATA[METER]]></Unit>
+				</PhysicalHeight>
+			</AgentProperties>
+			<EnvironmentProperties>
+				<EnableSteps>false</EnableSteps>
+				<StepDurationCode Class="CodeUnitValue">
+					<Code><![CDATA[1.0]]></Code>
+					<Unit Class="TimeUnits"><![CDATA[SECOND]]></Unit>
+				</StepDurationCode>
+				<SpaceType>CONTINUOUS</SpaceType>
+				<WidthCode><![CDATA[500]]></WidthCode>
+				<HeightCode><![CDATA[500]]></HeightCode>
+				<ZHeightCode><![CDATA[0]]></ZHeightCode>
+				<ColumnsCountCode><![CDATA[100]]></ColumnsCountCode>
+				<RowsCountCode><![CDATA[100]]></RowsCountCode>
+				<NeigborhoodType>MOORE</NeigborhoodType>
+				<LayoutType>USER_DEF</LayoutType>
+				<NetworkType>USER_DEF</NetworkType>
+				<ConnectionsPerAgentCode><![CDATA[2]]></ConnectionsPerAgentCode>
+				<ConnectionsRangeCode><![CDATA[50]]></ConnectionsRangeCode>
+				<NeighborLinkFractionCode><![CDATA[0.95]]></NeighborLinkFractionCode>
+				<MCode><![CDATA[10]]></MCode>
+				<LineStyle>SOLID</LineStyle>
+				<LineWidth>1</LineWidth>
+				<LineColor>-16777216</LineColor>
+				<LineZOrder>UNDER_AGENTS</LineZOrder>
+				<LineArrow>NONE</LineArrow>
+				<LineArrowPosition>END</LineArrowPosition>
+			</EnvironmentProperties>
+			<DatasetsCreationProperties>
+				<AutoCreate>true</AutoCreate>
+					<Id>1796080774260</Id>
+					<OccurrenceAtTime>true</OccurrenceAtTime>
+					<OccurrenceDate>1796112000000</OccurrenceDate>
+					<OccurrenceTime Class="CodeUnitValue">
+						<Code><![CDATA[0]]></Code>
+						<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+					</OccurrenceTime>
+					<RecurrenceCode Class="CodeUnitValue">
+						<Code><![CDATA[1]]></Code>
+						<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+					</RecurrenceCode>
+			</DatasetsCreationProperties>
+			<ScaleRuler>
+				<Id>1796080774262</Id>
+				<Name><![CDATA[scale]]></Name>
+				<X>0</X><Y>-150</Y>
+				<PublicFlag>false</PublicFlag>
+				<PresentationFlag>false</PresentationFlag>
+				<ShowLabel>false</ShowLabel>
+				<DrawMode>SHAPE_DRAW_2D3D</DrawMode>
+				<Length>100</Length>
+				<Rotation>0</Rotation>
+				<ScaleType>BASED_ON_LENGTH</ScaleType>
+				<ModelLength>10</ModelLength>
+				<LengthUnits>METER</LengthUnits>
+				<Scale>10</Scale>
+				<InheritedFromParentAgentType>true</InheritedFromParentAgentType>
+			</ScaleRuler>
+			<CurrentLevel>1796080774265</CurrentLevel>
+			<StatechartElements>
+				<StatechartElement Class="Branch" ParentState="ROOT_NODE">
+					<Id>1796343753307</Id>
+					<Name><![CDATA[branch]]></Name>
+					<X>230</X><Y>120</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Properties>	
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="ROOT_NODE">
+					<Id>1796343783981</Id>
+					<Name><![CDATA[green]]></Name>
+					<X>270</X><Y>160</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<EntryAction><![CDATA[stage =0;]]></EntryAction>
+						<FillColor>-16711936</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="ROOT_NODE">
+					<Id>1796343793621</Id>
+					<Name><![CDATA[yellow]]></Name>
+					<X>180</X><Y>220</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<EntryAction><![CDATA[stage = 1;
+if (time() > startTime){
+    if (alarm){
+        pathway.fireEvent("YELLOW");
+    }
+}]]></EntryAction>
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="ROOT_NODE">
+					<Id>1796343799309</Id>
+					<Name><![CDATA[red]]></Name>
+					<X>180</X><Y>340</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<EntryAction><![CDATA[stage = 2;
+pathway.fireEvent("RED");]]></EntryAction>
+						<FillColor>-65536</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="ROOT_NODE">
+					<Id>1796346597075</Id>
+					<Name><![CDATA[InPathWay]]></Name>
+					<X>400</X><Y>150</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="580" Height="320">
+						<FillColor>-14774017</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796346646794</Id>
+					<Name><![CDATA[WaitGP]]></Name>
+					<X>450</X><Y>200</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796346656544</Id>
+					<Name><![CDATA[Treatment]]></Name>
+					<X>710</X><Y>350</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<EntryAction><![CDATA[startTreatment();]]></EntryAction>
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796346665220</Id>
+					<Name><![CDATA[AtHome]]></Name>
+					<X>450</X><Y>290</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="Branch" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796346696737</Id>
+					<Name><![CDATA[afterTx]]></Name>
+					<X>610</X><Y>370</Y>
+					<Label><X>10</X><Y>-15</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="FinalState" ParentState="ROOT_NODE">
+					<Id>1796346771362</Id>
+					<Name><![CDATA[Cured]]></Name>
+					<X>610</X><Y>540</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+						<Action><![CDATA[exitModel(0);]]></Action>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="FinalState" ParentState="ROOT_NODE">
+					<Id>1796346818357</Id>
+					<Name><![CDATA[Emergency]]></Name>
+					<X>700</X><Y>540</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+						<Action><![CDATA[exitModel(exitType);]]></Action>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796483668957</Id>
+					<Name><![CDATA[WaitResult]]></Name>
+					<X>590</X><Y>200</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="Branch" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796483685382</Id>
+					<Name><![CDATA[decide]]></Name>
+					<X>750</X><Y>210</Y>
+					<Label><X>10</X><Y>-15</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796491085798</Id>
+					<Name><![CDATA[WaitSpec]]></Name>
+					<X>855</X><Y>200</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796491105724</Id>
+					<Name><![CDATA[AtHomeDropout]]></Name>
+					<X>450</X><Y>360</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<FillColor>-10496</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="Branch" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796491202083</Id>
+					<Name><![CDATA[toDoctor]]></Name>
+					<X>610</X><Y>300</Y>
+					<Label><X>10</X><Y>-15</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="FinalState" ParentState="ROOT_NODE">
+					<Id>1796491219788</Id>
+					<Name><![CDATA[Dead]]></Name>
+					<X>550</X><Y>540</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+						<Action><![CDATA[exitModel(5);]]></Action>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="FinalState" ParentState="ROOT_NODE">
+					<Id>1796491290991</Id>
+					<Name><![CDATA[SelfManaged]]></Name>
+					<X>460</X><Y>540</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+						<Action><![CDATA[exitModel(4);]]></Action>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="FinalState" ParentState="ROOT_NODE">
+					<Id>1796566168574</Id>
+					<Name><![CDATA[AtHorizon]]></Name>
+					<X>820</X><Y>540</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="State" ParentState="ROOT_NODE">
+					<Id>1796693221277</Id>
+					<Name><![CDATA[Treated]]></Name>
+					<X>270</X><Y>270</Y>
+					<Label><X>10</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties Width="100" Height="30">
+						<FillColor>-4144960</FillColor>
+					</Properties>
+				</StatechartElement>
+				<StatechartElement Class="Branch" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1797207047108</Id>
+					<Name><![CDATA[callBranch]]></Name>
+					<X>500</X><Y>420</Y>
+					<Label><X>-70</X><Y>10</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Properties>	
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="EntryPoint" ParentState="ROOT_NODE">
+					<Id>1796343725718</Id>
+					<Name><![CDATA[disease]]></Name>
+					<X>230</X><Y>70</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>40</Y></Point>
+					</Points>
+					<Properties Target="1796343753307">
+						<Action><![CDATA[initPatient();]]></Action>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796343837328</Id>
+					<Name><![CDATA[transition]]></Name>
+					<X>230</X><Y>130</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>90</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796343753307" Target="1796343793621" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[stage == 1]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796343877772</Id>
+					<Name><![CDATA[transition1]]></Name>
+					<X>242</X><Y>120</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>78</X><Y>0</Y></Point>
+						<Point><X>78</X><Y>40</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796343753307" Target="1796343783981" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796344015405</Id>
+					<Name><![CDATA[transition2]]></Name>
+					<X>320</X><Y>190</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>40</Y></Point>
+						<Point><X>-40</X><Y>40</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796343783981" Target="1796343793621" Trigger="timeout">
+						<Action><![CDATA[accrueQaly(); onYellow();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[timeToProgress(0)]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796344056763</Id>
+					<Name><![CDATA[transition3]]></Name>
+					<X>230</X><Y>250</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>90</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796343793621" Target="1796343799309" Trigger="timeout">
+						<Action><![CDATA[accrueQaly();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[timeToProgress(1)]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="EntryPoint" ParentState="ROOT_NODE">
+					<Id>1796346551813</Id>
+					<Name><![CDATA[pathway]]></Name>
+					<X>500</X><Y>70</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>80</Y></Point>
+					</Points>
+					<Properties Target="1796346597075">
+						<Action><![CDATA[initPatient();]]></Action>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="InitialStatePointer" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796346728855</Id>
+					<Name><![CDATA[initialState]]></Name>
+					<X>500</X><Y>170</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>30</Y></Point>
+					</Points>
+					<Properties Target="1796346646794">
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796347021350</Id>
+					<Name><![CDATA[transition7]]></Name>
+					<X>710</X><Y>370</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>-88</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346656544" Target="1796346696737" Trigger="timeout">
+						<Action><![CDATA[afterTreatment();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[treatmentTime()]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796347100384</Id>
+					<Name><![CDATA[transition8]]></Name>
+					<X>610</X><Y>380</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>152</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346696737" Target="1796346771362" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[next == NX_CURED]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796347137655</Id>
+					<Name><![CDATA[transition9]]></Name>
+					<X>598</X><Y>370</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>-28</X><Y>0</Y></Point>
+						<Point><X>-28</X><Y>-30</Y></Point>
+						<Point><X>-98</X><Y>-30</Y></Point>
+						<Point><X>-98</X><Y>-50</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346696737" Target="1796346665220" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[next == NX_RELAPSE]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796483708608</Id>
+					<Name><![CDATA[transition4]]></Name>
+					<X>550</X><Y>220</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>40</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346646794" Target="1796483668957" Trigger="timeout">
+						<Action><![CDATA[doVisit();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[waitGP()]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796483770193</Id>
+					<Name><![CDATA[transition5]]></Name>
+					<X>690</X><Y>210</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>48</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796483668957" Target="1796483685382" Trigger="timeout">
+						<Action><![CDATA[processResults(); decideNext();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[resultsTime()]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796483865587</Id>
+					<Name><![CDATA[transition13]]></Name>
+					<X>750</X><Y>200</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>-20</Y></Point>
+						<Point><X>-110</X><Y>-20</Y></Point>
+						<Point><X>-110</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796483685382" Target="1796483668957" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[decision == MORE_TESTS]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796483901304</Id>
+					<Name><![CDATA[transition14]]></Name>
+					<X>750</X><Y>220</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>130</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796483685382" Target="1796346656544" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796491365633</Id>
+					<Name><![CDATA[transition15]]></Name>
+					<X>910</X><Y>230</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>50</Y></Point>
+						<Point><X>-240</X><Y>50</Y></Point>
+						<Point><X>-240</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796491085798" Target="1796483668957" Trigger="timeout">
+						<Action><![CDATA[doSpecVisit();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[waitSpec()]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796491509295</Id>
+					<Name><![CDATA[transition6]]></Name>
+					<X>762</X><Y>210</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>93</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796483685382" Target="1796491085798" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[decision == REFER]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796491800730</Id>
+					<Name><![CDATA[transition12]]></Name>
+					<X>610</X><Y>380</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>70</Y></Point>
+						<Point><X>-60</X><Y>70</Y></Point>
+						<Point><X>-60</X><Y>152</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346696737" Target="1796491219788" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[next == NX_DIED]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796492011003</Id>
+					<Name><![CDATA[transition17]]></Name>
+					<X>598</X><Y>370</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>-48</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346696737" Target="1796491105724" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[next == NX_DROP_HOME]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796492115379</Id>
+					<Name><![CDATA[transition18]]></Name>
+					<X>610</X><Y>360</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>-50</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346696737" Target="1796491202083" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796492131922</Id>
+					<Name><![CDATA[transition19]]></Name>
+					<X>550</X><Y>300</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>48</X><Y>0</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346665220" Target="1796491202083" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[relapseTime();]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796492282019</Id>
+					<Name><![CDATA[transition20]]></Name>
+					<X>622</X><Y>300</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>268</X><Y>0</Y></Point>
+						<Point><X>270</X><Y>-70</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796491202083" Target="1796491085798" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[atSpecialist]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796492312311</Id>
+					<Name><![CDATA[transition21]]></Name>
+					<X>610</X><Y>290</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>-30</Y></Point>
+						<Point><X>-80</X><Y>-30</Y></Point>
+						<Point><X>-80</X><Y>-60</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796491202083" Target="1796346646794" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1796492397629</Id>
+					<Name><![CDATA[transition22]]></Name>
+					<X>450</X><Y>370</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>-30</X><Y>0</Y></Point>
+						<Point><X>-30</X><Y>-38</Y></Point>
+						<Point><X>-30</X><Y>-150</Y></Point>
+						<Point><X>0</X><Y>-150</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796491105724" Target="1796346646794" Trigger="message">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[String]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[equalsTo]]></FilterType>
+						<EqualsExpression><![CDATA["YELLOW"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796492543858</Id>
+					<Name><![CDATA[transition25]]></Name>
+					<X>700</X><Y>470</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>62</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346597075" Target="1796346818357" Trigger="message">
+						<Action><![CDATA[doEmergency();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[String]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[equalsTo]]></FilterType>
+						<EqualsExpression><![CDATA["RED"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796492961888</Id>
+					<Name><![CDATA[transition16]]></Name>
+					<X>610</X><Y>380</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>60</Y></Point>
+						<Point><X>-150</X><Y>60</Y></Point>
+						<Point><X>-150</X><Y>152</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346696737" Target="1796491290991" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[next == NX_SELF]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796566211655</Id>
+					<Name><![CDATA[transition10]]></Name>
+					<X>820</X><Y>470</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>62</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796346597075" Target="1796566168574" Trigger="timeout">
+						<Action><![CDATA[if (pathway.isStateActive(AtHomeDropout)){
+    exitModel(4);
+} else {
+    exitModel(1);
+}]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[dropoutHorizon()]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796693295299</Id>
+					<Name><![CDATA[transition11]]></Name>
+					<X>350</X><Y>190</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>80</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796343783981" Target="1796693221277" Trigger="message">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[equalsTo]]></FilterType>
+						<EqualsExpression><![CDATA["TREATED"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1796693313221</Id>
+					<Name><![CDATA[transition23]]></Name>
+					<X>280</X><Y>240</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>40</X><Y>0</Y></Point>
+						<Point><X>40</X><Y>8</Y></Point>
+						<Point><X>40</X><Y>30</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796343793621" Target="1796693221277" Trigger="message">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[equalsTo]]></FilterType>
+						<EqualsExpression><![CDATA["TREATED"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1797207079426</Id>
+					<Name><![CDATA[transition24]]></Name>
+					<X>500</X><Y>390</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>20</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1796491105724" Target="1797207047108" Trigger="timeout">
+						<Action><![CDATA[nurseCall();]]></Action>
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[callDelay()]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1797207210038</Id>
+					<Name><![CDATA[transition26]]></Name>
+					<X>488</X><Y>420</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>-48</X><Y>0</Y></Point>
+						<Point><X>-48</X><Y>-150</Y></Point>
+						<Point><X>2</X><Y>-150</Y></Point>
+						<Point><X>1</X><Y>-190</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1797207047108" Target="1796346646794" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[callBack]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="ROOT_NODE">
+					<Id>1797207252482</Id>
+					<Name><![CDATA[transition27]]></Name>
+					<X>500</X><Y>430</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>0</X><Y>10</Y></Point>
+						<Point><X>-40</X><Y>10</Y></Point>
+						<Point><X>-40</X><Y>102</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1797207047108" Target="1796491290991" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[!callBack && !canProgress()]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>false</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+				<StatechartElement Class="Transition" ParentState="InPathWay" ParentStateId="1796346597075">
+					<Id>1797207297706</Id>
+					<Name><![CDATA[transition28]]></Name>
+					<X>512</X><Y>420</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<Points>
+						<Point><X>0</X><Y>0</Y></Point>
+						<Point><X>18</X><Y>0</Y></Point>
+						<Point><X>18</X><Y>-30</Y></Point>
+					</Points>
+					<IconOffset>20.0</IconOffset>
+					<Properties Source="1797207047108" Target="1796491105724" Trigger="timeout">
+						<Timeout Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="TimeUnits"><![CDATA[DAY]]></Unit>
+						</Timeout>
+						<Condition><![CDATA[true]]></Condition>
+						<Rate Class="CodeUnitValue">
+							<Code><![CDATA[1]]></Code>
+							<Unit Class="RateUnits"><![CDATA[PER_DAY]]></Unit>
+						</Rate>
+						<MessageType><![CDATA[Object]]></MessageType>
+						<DefaultTransition>true</DefaultTransition>
+						<FilterType><![CDATA[unconditionally]]></FilterType>
+						<EqualsExpression><![CDATA["text"]]></EqualsExpression>
+						<SatisfiesExpression><![CDATA[true]]></SatisfiesExpression>
+					</Properties>	
+				</StatechartElement>
+			</StatechartElements>
+
+			<ContainerLinks>
+				<ContainerLink>
+					<Id>1796080774293</Id>
+					<Name><![CDATA[main]]></Name>
+					<X>50</X><Y>-100</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>false</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>true</ShowLabel>
+					<ActiveObjectClass>
+						<PackageName><![CDATA[pal_proj]]></PackageName>
+						<ClassName><![CDATA[Main]]></ClassName>
+					</ActiveObjectClass>
+				</ContainerLink>
+			</ContainerLinks>
+
+			<Presentation>
+				<Level>
+					<Id>1796080774265</Id>
+					<Name><![CDATA[level]]></Name>
+					<X>0</X><Y>0</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>true</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<DrawMode>SHAPE_DRAW_2D3D</DrawMode>
+					<Z>0</Z>
+					<LevelVisibility>DIM_NON_CURRENT</LevelVisibility>
+
+			<Presentation>
+				<Group>
+					<Id>1796080774268</Id>
+					<Name><![CDATA[person]]></Name>
+					<X>0</X><Y>0</Y>
+					<Label><X>-20</X><Y>20</Y></Label>
+					<PublicFlag>true</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<DrawMode>SHAPE_DRAW_2D</DrawMode>
+					<EmbeddedIcon>false</EmbeddedIcon>
+					<Z>0</Z>
+					<Rotation>0.0</Rotation>
+
+			<Presentation>
+				<Curve ControlPoints="true">
+					<Id>1796080774270</Id>
+					<Name><![CDATA[shapeBody]]></Name>
+					<X>-2</X><Y>-7</Y>
+					<Label><X>-20</X><Y>28</Y></Label>
+					<PublicFlag>true</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<DrawMode>SHAPE_DRAW_2D</DrawMode>
+					<EmbeddedIcon>false</EmbeddedIcon>
+					<Z>0</Z>
+					<ZHeight>10</ZHeight>
+					<LineWidth>1</LineWidth>
+					<LineColor/>
+					<LineMaterial>null</LineMaterial>
+					<LineStyle>SOLID</LineStyle>
+					<BeginArrowSize>1</BeginArrowSize>
+					<BeginArrowStyle>0</BeginArrowStyle>
+					<EndArrowSize>1</EndArrowSize>
+					<EndArrowStyle>0</EndArrowStyle>
+					<FillColor>-16777216</FillColor>
+					<FillMaterial>null</FillMaterial>
+					<Points>
+					   <Point><X>0</X><Y>0</Y><Z>0</Z></Point>
+					   <Point><X>0</X><Y>4</Y><Z>0</Z></Point>
+					   <Point><X>3</X><Y>2</Y><Z>0</Z></Point>
+					   <Point><X>-1</X><Y>3</Y><Z>0</Z></Point>
+					   <Point><X>-2</X><Y>3</Y><Z>0</Z></Point>
+					   <Point><X>-2</X><Y>10</Y><Z>0</Z></Point>
+					   <Point><X>-2</X><Y>11</Y><Z>0</Z></Point>
+					   <Point><X>0</X><Y>11</Y><Z>0</Z></Point>
+					   <Point><X>-1</X><Y>9</Y><Z>0</Z></Point>
+					   <Point><X>0</X><Y>17</Y><Z>0</Z></Point>
+					   <Point><X>1</X><Y>17</Y><Z>0</Z></Point>
+					   <Point><X>3</X><Y>17</Y><Z>0</Z></Point>
+					   <Point><X>4</X><Y>17</Y><Z>0</Z></Point>
+					   <Point><X>5</X><Y>9</Y><Z>0</Z></Point>
+					   <Point><X>4</X><Y>11</Y><Z>0</Z></Point>
+					   <Point><X>6</X><Y>11</Y><Z>0</Z></Point>
+					   <Point><X>6</X><Y>10</Y><Z>0</Z></Point>
+					   <Point><X>6</X><Y>3</Y><Z>0</Z></Point>
+					   <Point><X>5</X><Y>3</Y><Z>0</Z></Point>
+					   <Point><X>1</X><Y>2</Y><Z>0</Z></Point>
+					   <Point><X>4</X><Y>4</Y><Z>0</Z></Point>
+					   <Point><X>4</X><Y>0</Y><Z>0</Z></Point>
+					   <Point><X>4</X><Y>-3</Y><Z>0</Z></Point>
+					   <Point><X>0</X><Y>-3</Y><Z>0</Z></Point>
+					</Points>
+					<Closed>true</Closed>
+				</Curve>
+			</Presentation>
+
+				</Group>
+			</Presentation>
+
+				</Level>
+			</Presentation>
+
+		</ActiveObjectClass>
+	</ActiveObjectClasses>
+	<DifferentialEquationsMethod>EULER</DifferentialEquationsMethod>
+	<MixedEquationsMethod>RK45_NEWTON</MixedEquationsMethod>
+	<AlgebraicEquationsMethod>MODIFIED_NEWTON</AlgebraicEquationsMethod>
+	<AbsoluteAccuracy>1.0E-5</AbsoluteAccuracy>
+	<FixedTimeStep>0.001</FixedTimeStep>
+	<RelativeAccuracy>1.0E-5</RelativeAccuracy>
+	<TimeAccuracy>1.0E-5</TimeAccuracy>
+	<Frame>
+		<Id>1796078479436</Id>
+		<Width>1000</Width>
+		<Height>600</Height>
+	</Frame>
+	<Database>
+		<Id>1796078479435</Id>
+		<Logging>false</Logging>
+		<AutoExport>false</AutoExport>
+		<ShutdownCompact>false</ShutdownCompact>
+		<ImportSettings>
+		</ImportSettings>
+		<ExportSettings>
+		</ExportSettings>
+	</Database>
+
+	<RunConfiguration ActiveObjectClassId="1796078479438">
+		<Id>1796078479447</Id>
+		<Name><![CDATA[RunConfiguration]]></Name>
+		<MaximumMemory>512</MaximumMemory>
+		<ModelTimeProperties>
+			<StopOption><![CDATA[Stop at specified time]]></StopOption>
+			<InitialDate><![CDATA[1795996800000]]></InitialDate>	
+			<InitialTime><![CDATA[0.0]]></InitialTime>	
+			<FinalDate><![CDATA[1798588800000]]></FinalDate>	
+			<FinalTime><![CDATA[100.0]]></FinalTime>	
+		</ModelTimeProperties>
+		<AnimationProperties>
+			<StopNever>true</StopNever>
+			<ExecutionMode>realTimeScaled</ExecutionMode>
+			<RealTimeScale>1.0</RealTimeScale>
+			<EnableZoomAndPanning>true</EnableZoomAndPanning>
+			<EnableDeveloperPanel>false</EnableDeveloperPanel>
+			<ShowDeveloperPanelOnStart>false</ShowDeveloperPanelOnStart>
+		</AnimationProperties>
+		<Inputs>		
+		</Inputs>
+		<Outputs>
+		</Outputs>
+	</RunConfiguration>
+	<Experiments>
+		<!--   =========   Simulation Experiment   ========  -->
+		<SimulationExperiment ActiveObjectClassId="1796078479438">
+			<Id>1796078479444</Id>
+			<Name><![CDATA[Simulation]]></Name>
+			<CommandLineArguments><![CDATA[]]></CommandLineArguments>
+			<MaximumMemory>512</MaximumMemory>
+			<RandomNumberGenerationType>fixedSeed</RandomNumberGenerationType>
+			<CustomGeneratorCode>new Random()</CustomGeneratorCode>
+			<SeedValue>1</SeedValue>
+			<SelectionModeForSimultaneousEvents>LIFO</SelectionModeForSimultaneousEvents>
+			<VmArgs><![CDATA[]]></VmArgs>
+			<LoadRootFromSnapshot>false</LoadRootFromSnapshot>
+
+			<Presentation>
+				<Text>
+					<Id>1796078479446</Id>
+					<Name><![CDATA[text]]></Name>
+					<X>50</X><Y>30</Y>
+					<Label><X>10</X><Y>0</Y></Label>
+					<PublicFlag>true</PublicFlag>
+					<PresentationFlag>true</PresentationFlag>
+					<ShowLabel>false</ShowLabel>
+					<DrawMode>SHAPE_DRAW_2D3D</DrawMode>
+					<EmbeddedIcon>false</EmbeddedIcon>
+					<Z>0</Z>
+					<Rotation>0.0</Rotation>
+					<Color>-12490271</Color>
+					<Text><![CDATA[PaL_Proj]]></Text>
+					<Font>
+						<Name>SansSerif</Name>
+						<Size>24</Size>
+						<Style>0</Style>
+					</Font>
+					<Alignment>LEFT</Alignment>
+				</Text>
+			</Presentation>
+
+			<Parameters>
+				<Parameter>
+					<ParameterName><![CDATA[scenario]]></ParameterName>
+				</Parameter>
+				<Parameter>
+					<ParameterName><![CDATA[rep]]></ParameterName>
+				</Parameter>
+			</Parameters>
+			<PresentationProperties>
+				<EnableZoomAndPanning>true</EnableZoomAndPanning>
+				<ExecutionMode><![CDATA[realTimeScaled]]></ExecutionMode>
+				<Title><![CDATA[PaL_Proj : Simulation]]></Title>
+				<EnableDeveloperPanel>true</EnableDeveloperPanel>
+				<ShowDeveloperPanelOnStart>false</ShowDeveloperPanelOnStart>
+				<RealTimeScale>1.0</RealTimeScale>
+			</PresentationProperties>
+			<ModelTimeProperties>
+				<StopOption><![CDATA[Never]]></StopOption>
+				<InitialDate><![CDATA[1795996800000]]></InitialDate>
+				<InitialTime><![CDATA[0.0]]></InitialTime>
+				<FinalDate><![CDATA[1798588800000]]></FinalDate>
+				<FinalTime><![CDATA[100.0]]></FinalTime>
+			</ModelTimeProperties>
+			<BypassInitialScreen>true</BypassInitialScreen>
+		</SimulationExperiment>
+		<!--   =========  Parameter Variation Experiment   ========  -->
+		<ParamVariationExperiment ActiveObjectClassId="1796078479438">
+			<Id>1797204457663</Id>
+			<Name><![CDATA[Experiments]]></Name>
+			<AdditionalClassCode><![CDATA[java.util.TreeMap<Integer, java.util.TreeMap<Integer, double[]>> res = new java.util.TreeMap<>();
+int nTotal = 0, nRuns = 0;
+long t0;
+
+void expStart() {
+	res.clear();
+	nRuns = 0;
+	Main.STAMP = Main.nowStamp();
+	t0 = System.currentTimeMillis();
+	pr("");
+	pr("########## EXPERIMENT " + Main.STAMP + " ##########");
+}
+
+void expAdd(Main r) {
+	if (r.lastRow == null) {
+		traceln("S" + r.scenario + " rep " + r.rep + " not finished, skip");
+		return;
+	}
+	//traceln(java.util.Arrays.toString(r.lastRow));
+	nRuns++;
+	nTotal = r.N_TOTAL;
+	if (!res.containsKey(r.scenario))
+		res.put(r.scenario, new java.util.TreeMap<>());
+	res.get(r.scenario).put(r.rep, r.lastRow);
+}
+
+void expReport() {
+	if (!res.containsKey(0))
+		pr("no S0 runs -> nothing to compare with");
+	else if (res.size() == 1)
+		pr("only S0 was run, no comparison");
+	else
+		for (int s : res.keySet())
+			if (s != 0) compare(s);
+	pr(fmt("##### done: %d runs, %.0f s #####", nRuns, (System.currentTimeMillis() - t0) / 1000.0));
+}
+
+// scenario vs base, paired by rep (same seed = same patients)
+void compare(int sc) {
+	java.util.TreeMap<Integer, double[]> base = res.get(0), scen = res.get(sc);
+	java.util.ArrayList<Integer> reps = new java.util.ArrayList<>();
+	for (int r : scen.keySet())
+		if (base.containsKey(r)) reps.add(r);
+	int n = reps.size();
+
+	pr("");
+	pr("========== " + Main.scenarioName(sc) + " vs S0 ==========");
+	if (n == 0) {
+		pr("no common reps with base");
+		return;
+	}
+	double[][] B = new double[n][], S = new double[n][];
+	for (int i = 0; i < n; i++) {
+		B[i] = base.get(reps.get(i));
+		S[i] = scen.get(reps.get(i));
+	}
+
+	pr(fmt("%d pairs x %d patients, mean +/- 95%% CI, diff = scen - base (paired t)", n, nTotal));
+	pr(fmt("%-36s %24s %24s %36s %9s", "metric", "base", "scenario", "diff [95% CI]", "rel"));
+	for (int k = 0; k < Main.NM; k++) {
+		double[] b = col(B, k), s = col(S, k);
+		if (k >= Main.M_CALLS && avg(b) == 0 && avg(s) == 0) continue; // no nurse call here
+
+		if (k == Main.M_COST) pr("--- money / QoL");
+		if (k == Main.M_RED) pr("--- critical outcomes (per cohort of " + nTotal + ")");
+		if (k == Main.M_TTC_SER) pr("--- time, serious group");
+		if (k == Main.M_SPEC) pr("--- system load");
+		if (k == Main.M_CALLS) pr("--- nurse call");
+
+		double[] d = sub(s, b);
+		double dm = avg(d), dh = ci(d);
+		String f = Main.M_FMT[k];
+		String fs = "%+" + f.substring(1);   // same format but with sign
+		String star = (dm - dh > 0 || dm + dh < 0) ? " *" : "";
+		String rel = Math.abs(avg(b)) > 1e-12 ? fmt("%+.1f%%", 100 * dm / avg(b)) : "";
+		pr(fmt("%-36s %24s %24s %36s %9s", Main.M_NAME[k],
+			fmt(f, avg(b)) + " +/- " + fmt(f, ci(b)),
+			fmt(f, avg(s)) + " +/- " + fmt(f, ci(s)),
+			fmt(fs, dm) + " [" + fmt(fs, dm - dh) + "; " + fmt(fs, dm + dh) + "]" + star, rel));
+	}
+	pr("* = CI of diff doesn't include 0");
+
+	//check cancer
+	double[] dCa = sub(col(S, Main.M_CA_N), col(B, Main.M_CA_N));
+	for (double v : dCa)
+		if (v != 0) {
+			pr("WARNING: cancer count differs between paired runs, cohorts not identical (check initPatient)");
+			break;
+		}
+
+	// cost-effectiveness
+	double[] dC = sub(col(S, Main.M_COST), col(B, Main.M_COST));
+	double[] dQ = sub(col(S, Main.M_QALY), col(B, Main.M_QALY));
+	double mC = avg(dC), hC = ci(dC), mQ = avg(dQ), hQ = ci(dQ);
+	pr("--- cost-effectiveness (per patient, QALY over 10 y, 3% discount)");
+	pr(fmt("dCost = %+.0f SEK [%+.0f; %+.0f]   dQALY = %+.5f [%+.5f; %+.5f]", mC, mC - hC, mC + hC, mQ, mQ - hQ, mQ + hQ));
+	pr(fmt("per cohort of %d: dCost = %+.2f MSEK, dQALY = %+.1f", nTotal, mC * nTotal / 1e6, mQ * nTotal));
+	pr("ICER = " + icer(mC, mQ));
+	if (mQ - hQ <= 0 && mQ + hQ >= 0)
+		pr("  (CI of dQALY includes 0 -> ICER unstable, look at NMB)");
+	for (double wtp : Main.WTP) {
+		double[] nmb = new double[n];
+		int pos = 0;
+		for (int i = 0; i < n; i++) {
+			nmb[i] = wtp * dQ[i] - dC[i];
+			if (nmb[i] > 0) pos++;
+		}
+		double m = avg(nmb), h = ci(nmb);
+		pr(fmt("NMB @ %,.0f SEK/QALY: %+.0f SEK/patient [%+.0f; %+.0f], positive in %d of %d pairs", wtp, m, m - h, m + h, pos, n));
+	}
+}
+
+String icer(double dC, double dQ) {
+	if (dQ == 0) return "not defined (dQALY = 0)";
+	if (dQ > 0 && dC <= 0) return "DOMINANT (not more expensive, more QALY)";
+	if (dQ < 0 && dC >= 0) return "DOMINATED (not cheaper, fewer QALY)";
+	if (dQ > 0) return fmt("%,.0f SEK per QALY gained", dC / dQ);
+	return fmt("%,.0f SEK saved per QALY lost", dC / dQ);
+}
+
+// --- stats ---
+double avg(double[] x) {
+	double s = 0;
+	for (double v : x) s += v;
+	return s / x.length;
+}
+
+double sd(double[] x) {
+	if (x.length < 2) return 0;
+	double m = avg(x), s = 0;
+	for (double v : x) s += (v - m) * (v - m);
+	return Math.sqrt(s / (x.length - 1));
+}
+
+// half width of 95% CI
+double ci(double[] x) {
+	if (x.length < 2) return 0;
+	return tcrit(x.length - 1) * sd(x) / Math.sqrt(x.length);
+}
+
+// two-sided t 0.975, df 1..30, after that just 1.96
+double tcrit(int df) {
+	double[] t = {12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+		2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
+		2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042};
+	if (df < 1) return 0;
+	return df <= 30 ? t[df - 1] : 1.96;
+}
+
+double[] col(double[][] R, int k) {
+	double[] c = new double[R.length];
+	for (int i = 0; i < R.length; i++) c[i] = R[i][k];
+	return c;
+}
+
+double[] sub(double[] a, double[] b) {
+	double[] d = new double[a.length];
+	for (int i = 0; i < a.length; i++) d[i] = a[i] - b[i];
+	return d;
+}
+
+String fmt(String f, Object... a) {
+	return Main.fmt(f, a);
+}
+
+// console + experiments.txt (appends, old experiments stay)
+void pr(String s) {
+	traceln(s);
+	Main.appendLine("experiments.txt", s);
+}]]></AdditionalClassCode>
+			<CommandLineArguments><![CDATA[]]></CommandLineArguments>
+			<MaximumMemory>512</MaximumMemory>
+			<RandomNumberGenerationType>fixedSeed</RandomNumberGenerationType>
+			<CustomGeneratorCode>new Random()</CustomGeneratorCode>
+			<BeforeEachExperimentRunCode><![CDATA[expStart();]]></BeforeEachExperimentRunCode>
+			<BeforeSimulationRunCode><![CDATA[root.batchMode = true;]]></BeforeSimulationRunCode>
+			<AfterSimulationRunCode><![CDATA[expAdd(root);]]></AfterSimulationRunCode>
+			<SeedValue>1</SeedValue>
+			<SelectionModeForSimultaneousEvents>LIFO</SelectionModeForSimultaneousEvents>
+			<VmArgs><![CDATA[]]></VmArgs>
+			<LoadRootFromSnapshot>false</LoadRootFromSnapshot>
+
+
+			<AfterExperimentCode><![CDATA[expReport();]]></AfterExperimentCode>
+			<AllowParallelEvaluations>false</AllowParallelEvaluations>
+			<UseFreeformParameters>false</UseFreeformParameters>
+			<NumberOfRuns>10</NumberOfRuns>
+			<FreeformParamValue>	
+				<Id>1797204273141</Id>
+			</FreeformParamValue>
+			<FreeformParamValue>	
+				<Id>1797204296359</Id>
+			</FreeformParamValue>
+			<RangeVariationParamValue>	
+				<Id>1797204273141</Id>
+				<Type>RANGE</Type>
+				<From Class="CodeValue">
+					<Code><![CDATA[0]]></Code>
+				</From>
+				<To Class="CodeValue">
+					<Code><![CDATA[10]]></Code>
+				</To>
+				<Step Class="CodeValue">
+					<Code><![CDATA[1]]></Code>
+				</Step>
+			</RangeVariationParamValue>
+			<RangeVariationParamValue>	
+				<Id>1797204296359</Id>
+				<Type>RANGE</Type>
+				<From Class="CodeValue">
+					<Code><![CDATA[0]]></Code>
+				</From>
+				<To Class="CodeValue">
+					<Code><![CDATA[9]]></Code>
+				</To>
+				<Step Class="CodeValue">
+					<Code><![CDATA[1]]></Code>
+				</Step>
+			</RangeVariationParamValue>
+			<ModelTimeProperties>
+				<StopOption><![CDATA[Never]]></StopOption>
+				<InitialDate><![CDATA[1795996800000]]></InitialDate>	
+				<InitialTime><![CDATA[0.0]]></InitialTime>	
+				<FinalDate><![CDATA[1798588800000]]></FinalDate>	
+				<FinalTime><![CDATA[100.0]]></FinalTime>	
+			</ModelTimeProperties>
+			<PresentationProperties>
+				<EnableZoomAndPanning>true</EnableZoomAndPanning>
+				<Title><![CDATA[PaL_Proj_polished_VV1 : Experiments]]></Title>
+				<EnableDeveloperPanel>true</EnableDeveloperPanel>
+				<ShowDeveloperPanelOnStart>false</ShowDeveloperPanelOnStart>
+			</PresentationProperties>
+			<ReplicationsProperties>
+				<UseReplication>false</UseReplication>
+				<FixedReplicationsNumber>true</FixedReplicationsNumber>
+				<ReplicationPerIteration>10</ReplicationPerIteration>
+				<MinimumReplication>2</MinimumReplication>
+				<MaximumReplication>10</MaximumReplication>
+				<ConfidenceLevel>LEVEL_80</ConfidenceLevel>
+				<ErrorPercent>0.5</ErrorPercent>
+				<ExpressionForConfidenceComputation><![CDATA[0]]></ExpressionForConfidenceComputation>
+			</ReplicationsProperties>
+		</ParamVariationExperiment>	
+	</Experiments>
+	<JavaClasses>
+		<!--   =========   Java Class   ========  -->
+		<JavaClass>
+			<Id>1796080818048</Id>
+			<Name><![CDATA[ModelData]]></Name>
+			<Text><![CDATA[public class ModelData {
+
+    // Tab. 3 Age distribution
+    public static final int[] AGE_LO = {18, 30, 40, 50, 60, 70, 80};
+    public static final int[] AGE_HI = {29, 39, 49, 59, 69, 79, 99};
+    public static final double[] AGE_P = {13.3, 15.2, 20.6, 18.2, 15.5, 11.5, 5.8};
+    public static final double P_FEMALE = 0.73; //73% women
+    public static boolean DIAG_ARGMAX = true; // type of doctore choice true - argmax , false - guess
+    public static int K_REF = 100; // max treatment iterations
+    public static int T_MAX = 360;// max treatment length before specialist
+    public static double REF_CONFIDENCE = 0.50; //belief needed for referral (calibration)
+    public static double TX_EVIDENCE_WEIGHT = 1; //weight of treatment result as evidence, 1 = tab. 15
+    public static boolean NO_REPEAT_FAILED = true; // dont repeat last failed treatment
+    public static boolean TRY_EACH_ONCE = true;  // try every option once
+    public static double MIN_TRY_BELIEF = 0.02;  //below this disease is not tried
+    public static double TRY_CONFIRMED_BELIEF = 0.2; // test positive, retry only while doctor still believes (calibration)
+    public static double CONFIRMED_BELIEF = 0.5; // above this diagnosis is confirmed
+    public static int MAX_ENDO_REPEATS = 2;
+    public static boolean CA_RULE = true; //woman 50+ with positive CA-125 
+    public static double SUSPECT_MIN = 0.1; //cancer or IBD is candidate only above this belief (calibration)
+    public static double ENDO_SVF_MEAN = 10; // SVF CRC: referral received -> block A (colonoscopy) 10 days
+    
+    
+    // Specialist (stage 5)
+    public static double SPEC_VISIT_COST = 5189; // tab. 10
+    public static double SPEC_WAIT_MU = 2.91;  // eq. 5
+    public static double SPEC_WAIT_SIGMA = 0.99; // eq. 4
+    public static double K_SPEC = 0.5;  // eq. 8
+    public static int SPEC_TESTS = 3; // tests per specialist visit
+    public static int MAX_SPEC_REPEATS = 1; //how many times specialist can repeat a test
+    public static double Q_DROPOUT = 0.05; // patient stops coming after fail (calibration)
+    public static double HORIZON = 1825; // model horizon in days (5 years)
+
+    public static double FOLLOWUP_ON_TIME = 0.65; //follow ups before target date
+    public static double FOLLOWUP_LATE_MEAN = 30; // assumption, mean delay in days
+    public static double P_ALARM_BG = 0.05; 
+    
+    // P(alarm | disease) when disease goes to yellow, b = 5% for diseases without alarm
+    // LI FD FDi FB FC IBS SIBO EPI HP CeD IBD CRC OC OGI
+    public static final double[] P_ALARM = {0.05,0.05,0.05,0.05,0.05,0.05, 0.05,0.46,0.06,0.44,0.48, 0.32,0.22,0.18};
+ 
+    // Indexes of deseases
+    // 0 LI, 1 FD, 2 FDi, 3 FB, 4 FC, 5 IBS, 6 SIBO, 7 EPI, 8 HP, 9 CeD, 10 IBD, 11 CRC, 12 OC, 13 OGI
+    public static final String[] NAMES = {"LI","FD","FDi","FB","FC","IBS","SIBO","EPI","HP","CeD","IBD","CRC","OC","OGI"};
+    public static final int[] GROUP_OF = {0,0,0,0,0,0, 1,1,1,1,1, 2,2,2}; // Deseases groups mild , moderate , serious
+
+    // Tab. 4: Disease dependense on age|gender
+    // cohort: 0 = 18-49, 1 = 50-69, 2 = 70+;  sex: 0=M, 1=F
+    public static final double[][][] GROUP_P = {
+        {{84.46, 15.38, 0.16}, {84.82, 15.01, 0.17}},
+        {{83.97, 14.99, 1.04}, {83.85, 14.95, 1.20}},
+        {{83.45, 14.95, 1.60}, {83.31, 15.02, 1.67}}};
+
+    // Tab. 5: diseases in mild group idx[0..5]
+    public static final double[] MILD = {8.3, 31.2, 17.7, 17.0, 15.6, 10.2};
+
+    // Tab. 6: diseases in moderate group idx[6..10]
+    public static final double[] MOD = {39.4, 13.4, 10.1, 24.0, 13.0};
+
+    // Tab. 7: diseases in serious group with dsependense on age|gender
+    public static final double[][][] SER = {
+        {{74.4, 0, 25.6}, {21.2, 61.7, 17.1}},
+        {{53.2, 0, 46.8}, {19.0, 65.9, 15.2}},
+        {{75.8, 0, 24.2}, {31.9, 59.3, 8.8}}};
+
+    // Tab. 6 and 8 - probability to start with yelow stage
+    public static final double[] P_START_YELLOW = {0,0,0,0,0,0, 0,0,0,0.30,0, 0.396,0.481,0.429};
+
+    //Tab. 9 progression of diseases
+    public static final double[] L_GY_YEAR = {0,0,0,0,0,0, 0.017,0.076,0.0033,0.027,0.041, 0.33,0.25,0.19}; //green - yellow
+    public static final double[] L_YR_YEAR = {0,0,0,0,0,0, 0,0,0.025,0,0.1, 1.0,2.0,6.7};// yellow - red
+
+    //Tab 12.
+    // course length, days
+    public static final double[][] T_D = {
+        {14,0,0},{28,0,0},{14,0,0},{42,0,0},{28,0,0},{42,0,0},
+        {28,28,0},{56,56,0},{35,56,5},{180,180,0},{56,56,14},
+        {60,180,365},{60,180,365},{60,180,365}};
+    //  yime for result check
+    public static final double[][] T_CHECK = {
+        {7,0,0},{14,0,0},{7,0,0},{28,0,0},{14,0,0},{28,0,0},
+        {14,14,0},{28,28,0},{14,28,0},{28,28,0},{28,28,0},
+        {0,0,0},{0,0,0},{0,0,0}};
+    //relapse
+    public static final double[][] T_RELAPSE = {
+        {45,0,0},{45,0,0},{45,0,0},{45,0,0},{45,0,0},{45,0,0},
+        {45,45,0},{45,45,0},{45,45,45},{45,45,0},{133,133,0},
+        {30,30,0},{30,30,0},{30,30,0}};
+    // efficiency
+    public static final double[][] T_EFF = {
+        {.60,0,0},{.31,0,0},{.41,0,0},{.50,0,0},{.42,0,0},{.60,0,0},
+        {.48,.48,0},{.75,.70,0},{.85,.85,.89},{.78,.78,0},{.47,.36,.99},
+        {.74,.54,.12},{.92,.71,.32},{.60,.27,.05}};
+    //placebo
+    public static final double[][] T_PLACEBO = {
+        {.20,0,0},{.26,0,0},{.30,0,0},{.30,0,0},{.13,0,0},{.30,0,0},
+        {.10,.10,0},{.10,.10,0},{.15,.40,0},{.10,.10,0},{.22,.12,0},
+        {.10,.10,0},{.10,.10,0},{.10,.10,0}};
+    //price
+    public static final double[][] T_COST = {
+        {0,0,0},{23,0,0},{18,0,0},{1596,0,0},{260,0,0},{1596,0,0},
+        {2736,2836,0},{3573,4371,0},{161,196,61844},{798,1298,0},{1823,4976,198085},
+        {116598,222349,790465},{179004,234234,289464},{252899,308129,194062}};
+
+    // treatment prescription, true = only specialist
+    public static final boolean[] SPECIALIST_ONLY = {false,false,false,false,false,false,true,false,false,false,true, true,true,true};
+    public static final double GP_VISIT_COST = 2734;
+
+    // Tab 10 and 11 Test
+    // 0 Hb, 1 CRP, 2 tTG-IgA, 3 Calprotectin, 4 F-Hb (FIT), 5 HP-antigen, 6 Elastase, 7 CA-125, 8 LCT, 9 gastroscopy, 10 colonoscopy, 11 US, 12 CT
+    public static final int N_TESTS = 13;
+    public static final String[] TEST_NAMES = {"Hb","CRP","tTG","Calpro","FIT","HPAg","Elast","CA125","LCT","Gastro","Colono","TVUS","CT"};
+
+    // sensitivity [test][disease]
+    // LI FD FDi FB FC IBS SIBO EPI HP CeD IBD CRC OC OGI
+    public static final double[][] SENS = {
+        {.03,.03,.03,.03,.03,.03,.03,.03,.055,.55,.41,.45,.40,.28}, //Hb
+        {.05,.05,.05,.05,.05,.05,.05,.05,.05,.05,.64,.30,.70,.085},// CRP
+        {0,0,0,0,0,0,0,0,0,.907,0,0,0,0},// tTG
+        {0,0,0,0,0,0,0,0,0,0,.858,.83,0,0},// Calpro
+        {0,0,0,0,0,0,0,0,0,0,.70,.911,0,0}, //FIT
+        {0,0,0,0,0,0,0,0,.83,0,0,0,0,0}, // HP
+        {0,0,0,0,0,0,0,.96,0,0,0,0,0,0}, //Elast
+        {0,0,0,0,0,0,0,0,0,0,0,.10,.77,.45}, //CA-125
+        {.97,0,0,0,0,0,0,0,0,0,0,0,0,0}, // LCT
+        {0,0,0,0,0,0,0,0,.90,.90,0,0,0,.906},//Gastroscopy
+        {0,0,0,0,0,0,0,0,0,0,.91,.947,0,0}, //Colonoscopy
+        {0,0,0,0,0,0,0,0,0,0,0,0,.78,0},// US
+        {0,0,0,0,0,0,0,0,0,0,0,.80,.83,.90}};//CT
+
+    public static final double[] SPEC = {0, 0, .874, .917, .722, .90, .88, .94, .95, .95, .95, .87, .87};
+    public static final double[] T_WAIT = {1, 1, 1, 2, 2, 2, 2, 1, 1, 90, 90, 0, 30};
+    public static final double[] T_RESULT = {1, 1, 2, 4, 2, 4, 4, 1, 7, 25, 25, 1, 3};
+    public static final double[] T_PRICE = {11, 11, 259, 323, 53, 306, 310, 38, 362, 8285, 9540, 1854, 2302};
+    public static final boolean[] IS_MARKER = {true,true,false,false,false,false,false,false,false,false,false,false,false};
+    public static final boolean[] IS_ENDO = {false,false,false,false,false,false,false,false,false,true,true,false,false};
+    public static final boolean[] T_SPEC_ONLY = {false,false,false,false,false,false,false,false,false,false,false,true,true};
+
+    public static final double ENDO_MEAN_WAIT = 146;
+    public static final double CANCER_THRESHOLD = 0.03;
+
+    // QALY (stage 6)
+    public static double DISCOUNT = 0.03;   
+    public static double U_NORM = 0.875;  
+    public static double QALY_HORIZON = 3650;// 10 years
+
+    // utility of disease [disease][green, yellow, red] (tab. 13)
+    public static final double[][] U_STATE = {
+        {0.78, 0.72, 0.50},// LI 
+        {0.78, 0.72, 0.50},// FD
+        {0.78, 0.72, 0.50},// FDi 
+        {0.78, 0.72, 0.50},// FB 
+        {0.78, 0.72, 0.50},// FC 
+        {0.76, 0.65, 0.50},// IBS
+        {0.78, 0.70, 0.50},// SIBO 
+        {0.78, 0.70, 0.50},// EPI 
+        {0.78, 0.76, 0.50},// HP
+        {0.65, 0.56, 0.50},// CeD
+        {0.75, 0.70, 0.56},// IBD
+        {0.83, 0.84, 0.73},// CRC
+        {0.80, 0.72, 0.40},// OC
+        {0.82, 0.72, 0.40}};// OGI
+    
+    //utility after cure [disease][stage when cured] (tab. 13)
+    public static final double[][] U_AFTER = {
+        {U_NORM, U_NORM, U_NORM}, {U_NORM, U_NORM, U_NORM}, {U_NORM, U_NORM, U_NORM},
+        {U_NORM, U_NORM, U_NORM}, {U_NORM, U_NORM, U_NORM}, {U_NORM, U_NORM, U_NORM}, // IBS
+        {U_NORM, U_NORM, U_NORM}, {U_NORM, U_NORM, U_NORM}, {U_NORM, U_NORM, U_NORM},//SIBO, EPI, HP
+        {U_NORM, U_NORM, U_NORM},// CeD
+        {U_NORM, U_NORM, U_NORM}, // IBD
+        {0.82, 0.80, 0.70},// CRC
+        {0.82, 0.76, 0.65}, //OC
+        {0.90, 0.76, 0.65}}; //OGI
+    
+    
+    // verification switches
+    public static boolean VER_TRACE = false; // print one patient log for every route type
+    public static boolean VER_PERFECT_TESTS = false;// tests sens 1, false positive 0
+    public static boolean VER_PERFECT_TX = false; //correct treatment always works
+    public static boolean VER_NO_PROGRESSION = false;//diseases never change stage
+    public static boolean VER_NO_WAIT = true;// no queues and no waiting for tests
+    //step tracing names
+    public static final String[] DEC_NAME = {"TREAT","MORE_TESTS","REFER"};
+    public static final String[] OUT_NAME = {"CURED","PLACEBO","FAILED","DIED"};
+    public static final String[] NEXT_NAME = {"CURED","RELAPSE","DOCTOR","DROP_HOME","SELF","DIED"};
+    public static final String[] EXIT_NAME = {"cured","not cured at horizon","emergency survived","died in emergency","self care","died after cancer tx"};
+
+
+    // Function to count probabilities of all diseases together for specific age|sex  by multiply prob of group with prob
+    // of every disease inside with normalization inside each group
+    public static double[] prior(int cohort, int sex){
+        double[] g = GROUP_P[cohort][sex];
+        double[] p = new double[14];
+        double sMild = sum(MILD), sMod = sum(MOD), sSer = sum(SER[cohort][sex]);
+        for (int i=0; i<6; i++)  p[i] = g[0]*MILD[i]/sMild;
+        for (int i=0; i<5; i++)  p[6+i] = g[1]*MOD[i]/sMod;
+        for (int i=0; i<3; i++)  p[11+i] = g[2]*SER[cohort][sex][i]/sSer;
+        double s = sum(p); // normalization ralative to all diseases
+        for (int i=0; i<14; i++) p[i]/=s;
+        return p;
+    }
+    public static double sum(double[] a){
+        double s = 0;
+        for (double x:a) s+=x;
+        return s;
+    }
+}]]></Text>
+		</JavaClass>
+	</JavaClasses>
+    <RequiredLibraryReference>
+		<LibraryName><![CDATA[com.anylogic.libraries.modules.markup_descriptors]]></LibraryName>
+		<VersionMajor>1</VersionMajor>
+		<VersionMinor>0</VersionMinor>
+		<VersionBuild>0</VersionBuild>
+    </RequiredLibraryReference>
+    <RequiredLibraryReference>
+		<LibraryName><![CDATA[com.anylogic.libraries.processmodeling]]></LibraryName>
+		<VersionMajor>8</VersionMajor>
+		<VersionMinor>0</VersionMinor>
+		<VersionBuild>5</VersionBuild>
+    </RequiredLibraryReference>
+    <RequiredLibraryReference>
+		<LibraryName><![CDATA[com.anylogic.libraries.processmodeling]]></LibraryName>
+		<VersionMajor>8</VersionMajor>
+		<VersionMinor>0</VersionMinor>
+		<VersionBuild>5</VersionBuild>
+    </RequiredLibraryReference>
+</Model>
+<ConvertersApplied>
+	<Uuid>9f7858c9-b2c8-4ead-9244-fd08833f642b</Uuid>
+	<Uuid>404652e6-561a-404c-aab2-ab7415f40ef5</Uuid>
+	<Uuid>6fd6cd57-6dfe-4fc6-be0b-c74065351957</Uuid>
+	<Uuid>3325dc48-3ad4-41e3-836f-dfd0e98fe1ed</Uuid>
+	<Uuid>bb27038a-0f3a-48bb-b235-4a44066a14aa</Uuid>
+	<Uuid>3f69ef3d-706e-41a6-8af0-11658c5eef68</Uuid>
+	<Uuid>3f6fe405-e047-4304-91d6-6eee206d1106</Uuid>
+	<Uuid>820d2b51-5b4a-48e7-b0b6-e46418e3c0f2</Uuid>
+	<Uuid>630818fa-8975-4b70-976f-03180dce01db</Uuid>
+	<Uuid>7c7e471c-004e-495e-a4ad-d840620ab38e</Uuid>
+	<Uuid>3e38ff63-1f70-4ec0-b42c-e879b146785d</Uuid>
+	<Uuid>b1eb86e4-14b3-405c-8257-56b80f1b485d</Uuid>
+	<Uuid>d55f9fb6-86bb-45ea-9db1-79cecfa0ce91</Uuid>
+	<Uuid>ab77aafd-8f02-4354-b789-928d45b1f73c</Uuid>
+	<Uuid>e4f14fd7-1c4a-42e9-b91d-db2415f475db</Uuid>
+	<Uuid>6d208120-6c7a-45a6-b411-402f18890d9b</Uuid>
+	<Uuid>1816cdd0-177c-4973-9e88-dd8b95318556</Uuid>
+	<Uuid>5c23f62f-06dc-46ad-8ead-688ec434e3e5</Uuid>
+	<Uuid>5c7d7990-3f35-41eb-ae16-d0c16098acc6</Uuid>
+	<Uuid>02a16c52-a834-4f30-b6af-a6aee51a294e</Uuid>
+	<Uuid>f0988929-2718-4984-a1b6-c1f2ce152f1f</Uuid>
+	<Uuid>1c9d9cfe-ea2b-43f9-8f62-dc31d8ed3ae1</Uuid>
+	<Uuid>34cb742a-8ba4-47a7-87e6-f2685fe69e97</Uuid>
+	<Uuid>4fe10751-c399-4752-94b7-30113ad45070</Uuid>
+	<Uuid>c13fe5ac-6466-446e-886a-12df1431b1eb</Uuid>
+	<Uuid>714f9ca2-426e-4bff-8569-2d18f58fdcf8</Uuid>
+	<Uuid>045aeb5f-1087-4ac7-9702-a49404e7f7e8</Uuid>
+	<Uuid>840e9a0a-de98-4b7d-a172-f9bbda2d6b98</Uuid>
+	<Uuid>e342358b-75ed-4812-9376-6043fb6cb473</Uuid>
+	<Uuid>f3d5ccdc-1bb3-466f-871d-f6b92a26cbb4</Uuid>
+	<Uuid>59acb6fb-561c-4038-b722-a596a748b3c7</Uuid>
+	<Uuid>be7e6726-05c0-4228-821d-a8df91aeb5bc</Uuid>
+	<Uuid>df4a6a60-9ce8-4c6c-91c0-ad5a5d732259</Uuid>
+	<Uuid>47491eb9-4606-42bd-8399-125a2b95fded</Uuid>
+	<Uuid>9b2d1306-5d19-439a-8f2c-b144dd7e22fa</Uuid>
+	<Uuid>ef421152-8732-4f97-9acb-c8e9a6890d5e</Uuid>
+	<Uuid>d48f8080-25b1-44f5-8322-7bf2712ff974</Uuid>
+	<Uuid>6c4de826-daad-4cd4-b703-51dfe803e822</Uuid>
+	<Uuid>01af22d6-6889-4e98-a3df-e6eddc40fc92</Uuid>
+	<Uuid>ea3b3dbe-cca2-4bde-957b-feaef7e18789</Uuid>
+	<Uuid>e737c8c6-b526-4f88-b89e-554e205b0614</Uuid>
+	<Uuid>efd24e87-d7f7-425f-9cb0-3ee17c7b2116</Uuid>
+	<Uuid>a62607e6-047e-4910-a1ec-5426bf9283b5</Uuid>
+	<Uuid>64dceb5b-de05-47c7-8e40-e9b293e80d75</Uuid>
+	<Uuid>8d51c652-6aee-4de8-ba03-47b289a13ec5</Uuid>
+	<Uuid>51d7b5ce-5664-4750-b1a0-fabcdc31e49a</Uuid>
+	<Uuid>6522e3af-aa9e-421c-b667-e11db73cd8ca</Uuid>
+	<Uuid>9ac073a0-7abf-4dff-826f-9c44d4780590</Uuid>
+	<Uuid>2da9c21c-adc7-405a-a36e-46fbd9dfcd42</Uuid>
+	<Uuid>fe4d1053-9c84-4221-bac7-cb489a7064ff</Uuid>
+	<Uuid>1f005f88-e6d7-4bdc-81fa-3acf4c89cf64</Uuid>
+	<Uuid>42dc5a7c-d7b1-4653-92b9-9359b46cc2d4</Uuid>
+	<Uuid>e25721a9-34f9-479c-a4c3-31f5ec9e117d</Uuid>
+	<Uuid>506d1de3-06df-4131-9e88-e43f1768e3d8</Uuid>
+	<Uuid>e6625695-25a2-43d0-9056-1e9a1a594b1e</Uuid>
+	<Uuid>91990287-4edf-4e38-aa6c-66d0e906807b</Uuid>
+	<Uuid>2216cdd0-177c-5678-9e88-dd8b95312234</Uuid>
+	<Uuid>1737c8c6-b526-4dd8-589e-ee4e205b06f4</Uuid>
+	<Uuid>6a43bef6-8b70-4253-a828-82c3ab399655</Uuid>
+	<Uuid>0a27038a-0f3a-48bb-b235-4a44066a1402</Uuid>
+	<Uuid>0a9ec2c3-5e18-4c0a-a183-fd86d9d9a08b</Uuid>
+	<Uuid>2216cdd0-177c-5678-9e88-dd8b95313334</Uuid>
+	<Uuid>92afa9c7-cb47-45df-8559-1b947cbeacee</Uuid>
+	<Uuid>896f4ff2-c039-43e1-8c65-183592ba63e2</Uuid>
+	<Uuid>eada5e9c-56b7-4492-b3b1-03f1eb36a209</Uuid>
+	<Uuid>2216cdd0-177c-5678-9e88-dd8b95313335</Uuid>
+	<Uuid>5b8ebeed-6b58-4c3a-8d5f-0958b1a90ce6</Uuid>
+	<Uuid>c39ae7a6-edcf-4673-923a-96829a5df80c</Uuid>
+	<Uuid>af233c46-2e37-4dd0-a79f-cc6184140b1c</Uuid>
+	<Uuid>53a0a65d-9a11-4cd9-8e3a-c6852af4d6e3</Uuid>
+	<Uuid>01593659-ae66-4c89-b2b6-9a95d1c1f509</Uuid>
+</ConvertersApplied>
+</AnyLogicWorkspace>
